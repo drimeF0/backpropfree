@@ -34,9 +34,9 @@ from unified_model_utils import (
     slice_pe,
     step_layer_unified,
 )
-from universal_eval import SYS_CODE, SYS_COT, check_patterns
+from universal_eval import SYS_CODE, SYS_COT, check_patterns, safe_linalg_svd, safe_svd_lowrank
 from universal_sandbox import run_code_in_sandbox
-from universal_sft import _chunked_step_range
+from universal_sft import _chunked_step_range, compute_skip_residual
 
 
 @torch.no_grad()
@@ -235,7 +235,7 @@ def synthesize_o1_detached_grpo(
     lm_norm = get_lm_norm(model)
     lm_head = get_lm_head(model)
     is_large = spec.hidden_size >= 2048
-    fwd_bs = 6 if is_large else 20
+    fwd_bs = 4 if is_large else 12
 
     with torch.no_grad():
         mgr.freeze_all()
@@ -250,10 +250,12 @@ def synthesize_o1_detached_grpo(
         tokenizer.padding_side = prev_side
         cal_mask_bool = cal_enc.attention_mask.bool()
 
+        r_mask_bool = r_msk.bool()
+
         # Precompute cached ref token log-probs & entry states in no_grad()
         h0_r, cm_r, pe_r, tp_r = prepare_layer_inputs_unified(model, r_ids, r_msk)
-        H_r = _chunked_step_range(model, 0, target_layers[0], h0_r, cm_r, pe_r, tp_r, fwd_bs)
-        h_fin_r = _chunked_step_range(model, target_layers[0], n_layers, H_r, cm_r, pe_r, tp_r, fwd_bs)
+        H_r = _chunked_step_range(model, 0, target_layers[0], h0_r, cm_r, pe_r, tp_r, fwd_bs, mask_bool=r_mask_bool)
+        h_fin_r = _chunked_step_range(model, target_layers[0], n_layers, H_r, cm_r, pe_r, tp_r, fwd_bs, mask_bool=r_mask_bool)
         pts_r = gather_positions(h_fin_r, r_pos)
         ref_tok_lps: List[torch.Tensor] = []
         for s in range(0, pts_r.shape[0], 32):
@@ -270,8 +272,8 @@ def synthesize_o1_detached_grpo(
         tok_adv = torch.tensor(tok_adv_list, dtype=torch.float32, device=device)
 
         h0_c, cm_c, pe_c, tp_c = prepare_layer_inputs_unified(model, cal_enc.input_ids, cal_enc.attention_mask)
-        H_c = _chunked_step_range(model, 0, target_layers[0], h0_c, cm_c, pe_c, tp_c, fwd_bs)
-        h_fin_c = _chunked_step_range(model, target_layers[0], n_layers, H_c, cm_c, pe_c, tp_c, fwd_bs)
+        H_c = _chunked_step_range(model, 0, target_layers[0], h0_c, cm_c, pe_c, tp_c, fwd_bs, mask_bool=cal_mask_bool)
+        h_fin_c = _chunked_step_range(model, target_layers[0], n_layers, H_c, cm_c, pe_c, tp_c, fwd_bs, mask_bool=cal_mask_bool)
         pts_c = gather_positions(h_fin_c, cal_pos)
         p_cal_chunks = []
         for s in range(0, pts_c.shape[0], 32):
@@ -282,24 +284,11 @@ def synthesize_o1_detached_grpo(
         if is_large:
             torch.cuda.empty_cache()
 
-    def _compute_skip(l_cur: int, h_in: torch.Tensor, cm_m, pe_t, tp_t, pos_l):
-        n = h_in.shape[0]
-        skips = []
-        for s in range(0, n, fwd_bs):
-            e = min(n, s + fwd_bs)
-            cm_s, pe_s, tp_s = slice_cm_map(cm_m, s, e, n), slice_pe(pe_t, s, e, n), tp_t[s:e]
-            hl = step_layer_unified(model, l_cur, h_in[s:e], cm_s, pe_s, tp_s)
-            hc = hl
-            for j in range(l_cur + 1, n_layers):
-                hc = step_layer_unified(model, j, hc, cm_s, pe_s, tp_s)
-            skips.append(gather_positions(hc - hl, pos_l[s:e]).detach())
-        return torch.cat(skips, dim=0)
-
     lr_b = 1.6e-3 * ((4096.0 / float(spec.hidden_size)) ** 0.25)
     m_r_toks = max(int(r_tgt.shape[0]), 1)
     m_cal = max(sum(len(p) for p in cal_pos), 1)
-    opt_bs = 4 if is_large else 12
-    cal_bs = 8 if is_large else 16
+    opt_bs = 2 if is_large else 4
+    cal_bs = 2 if is_large else 4
 
     layer_logs = []
     for idx_s, l_idx in enumerate(target_layers):
@@ -333,7 +322,7 @@ def synthesize_o1_detached_grpo(
                 x_tilde = x_all / math.sqrt(max(x_all.shape[0], 1))
                 mean_var = max(float((x_tilde * x_tilde).sum().item()) / float(max(x_tilde.shape[1], 1)), 1e-8)
                 q_k = min(96, x_tilde.shape[0] - 2, x_tilde.shape[1] - 2)
-                _, sv, v_mat = torch.svd_lowrank(x_tilde, q=max(8, q_k), niter=2)
+                _, sv, v_mat = safe_svd_lowrank(x_tilde, q=max(8, q_k), niter=2)
                 norm_eig = (sv * sv) / mean_var
                 c_damp = (1.0 - torch.rsqrt(1.0 + alpha_null * norm_eig)).float().detach()
                 mgr.wrapped[(li, m_name)].set_precond_and_init(v_mat.half().detach(), c_damp, seed_val=14000 * l_idx + idx_m)
@@ -342,8 +331,8 @@ def synthesize_o1_detached_grpo(
 
             mgr.set_all_active(True)
             mgr.freeze_all()
-            skip_r = _compute_skip(l_idx, Hr_in, cm_r, pe_r, tp_r, r_pos)
-            skip_c = _compute_skip(l_idx, Hc_in, cm_c, pe_c, tp_c, cal_pos)
+            skip_r = compute_skip_residual(model, l_idx, n_layers, Hr_in, cm_r, pe_r, tp_r, r_pos, fwd_bs, mask_bool=r_mask_bool)
+            skip_c = compute_skip_residual(model, l_idx, n_layers, Hc_in, cm_c, pe_c, tp_c, cal_pos, fwd_bs, mask_bool=cal_mask_bool)
 
         mgr.activate_for_layer(l_idx)
         opt_groups, params_all = [], []
@@ -417,8 +406,8 @@ def synthesize_o1_detached_grpo(
         if idx_s + 1 < len(target_layers):
             nxt = target_layers[idx_s + 1]
             with torch.no_grad():
-                H_r = _chunked_step_range(model, l_idx, nxt, Hr_in, cm_r, pe_r, tp_r, fwd_bs)
-                H_c = _chunked_step_range(model, l_idx, nxt, Hc_in, cm_c, pe_c, tp_c, fwd_bs)
+                H_r = _chunked_step_range(model, l_idx, nxt, Hr_in, cm_r, pe_r, tp_r, fwd_bs, mask_bool=r_mask_bool)
+                H_c = _chunked_step_range(model, l_idx, nxt, Hc_in, cm_c, pe_c, tp_c, fwd_bs, mask_bool=cal_mask_bool)
         del Hr_in, Hc_in
         if is_large:
             torch.cuda.empty_cache()
@@ -488,7 +477,7 @@ def synthesize_zero_backprop_adv_ridge_rl(
     gamma = get_rmsnorm_gamma(lm_norm).to(device=device, dtype=torch.float32)
     W_lm_raw = lm_head.weight
     is_large = spec.hidden_size >= 2048
-    fwd_bs = 6 if is_large else 20
+    fwd_bs = 4 if is_large else 12
 
     r_ids, r_msk, r_pos, r_tgt, r_cnt, r_adv = _tokenize_rollouts(tokenizer, rollout_records, device)
     tok_adv_list = []
@@ -574,7 +563,7 @@ def synthesize_zero_backprop_adv_ridge_rl(
                 apply_sinv = lambda M: M @ S_inv
                 del ev, evec
             else:
-                Uk, Sk, _ = torch.svd_lowrank(c_norm, q=min(384, d_in - 2), niter=2)
+                Uk, Sk, _ = safe_svd_lowrank(c_norm, q=min(384, d_in - 2), niter=2)
                 shrink = 1.0 - torch.rsqrt(1.0 + Sk.clamp(min=0.0))
                 apply_sinv = lambda M: M - ((M @ Uk) * shrink.unsqueeze(0)) @ Uk.T
                 Xw = apply_sinv(X_r)
@@ -586,7 +575,7 @@ def synthesize_zero_backprop_adv_ridge_rl(
                 Theta_w = Xw.T @ torch.linalg.solve(Xw @ Xw.T + ridge * torch.eye(mn, device=device), dY)
             else:
                 Theta_w = torch.linalg.solve(Xw.T @ Xw + ridge * torch.eye(d_in, device=device), Xw.T @ dY)
-            U, S, Vh = torch.linalg.svd(Theta_w.T, full_matrices=False)
+            U, S, Vh = safe_linalg_svd(Theta_w.T)
             r_eff = min(r, S.shape[0])
             B_fit = torch.zeros((w.out_features, r), device=device, dtype=torch.float32)
             A_fit = torch.zeros((r, d_in), device=device, dtype=torch.float32)

@@ -580,3 +580,23 @@ class CompositeLoRAManager:
             m.uninstall()
         self.wrapped.clear()
         self.managers.clear()
+
+
+def safe_svd_lowrank(mat: torch.Tensor, q: int, niter: int = 2) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Run randomized SVD on GPU with automatic CPU fallback if CUDA cuSOLVER fails to converge."""
+    dev = mat.device
+    try:
+        return torch.svd_lowrank(mat, q=q, niter=niter)
+    except Exception:
+        u, s, v = torch.svd_lowrank(mat.float().cpu(), q=q, niter=niter)
+        return u.to(dev), s.to(dev), v.to(dev)
+
+
+def safe_linalg_svd(mat: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Run full/reduced SVD on GPU with automatic CPU fallback on CUDA cuSOLVER convergence error."""
+    dev = mat.device
+    try:
+        return torch.linalg.svd(mat, full_matrices=False)
+    except Exception:
+        u, s, vh = torch.linalg.svd(mat.float().cpu(), full_matrices=False)
+        return u.to(dev), s.to(dev), vh.to(dev)

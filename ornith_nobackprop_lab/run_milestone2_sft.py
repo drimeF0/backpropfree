@@ -50,8 +50,8 @@ def run_sft_variant(
     zero_backprop: bool,
     device: str,
     refine_in_context: bool = True,
-    lora_alpha: float = 24.0,
-    steps_per_layer: int = 9,
+    lora_alpha: float = 20.0,
+    steps_per_layer: int = 14,
 ) -> Dict[str, object]:
     results: Dict[str, object] = {"target_layers": target_layers, "seeds": {}}
     regime = "no_grad" if zero_backprop else "single_layer_isolated"

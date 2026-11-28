@@ -35,8 +35,8 @@ from unified_model_utils import (
     slice_pe,
     step_layer_unified,
 )
-from universal_eval import SYS_COT
-from universal_sft import _chunked_step_range
+from universal_eval import SYS_COT, safe_linalg_svd, safe_svd_lowrank
+from universal_sft import _chunked_step_range, compute_skip_residual
 
 
 def _tokenize_pref_pairs(
@@ -242,7 +242,7 @@ def synthesize_o1_resskip_dpo(
     lm_norm = get_lm_norm(model)
     lm_head = get_lm_head(model)
     is_large = spec.hidden_size >= 2048
-    fwd_bs = 8 if is_large else 24
+    fwd_bs = 4 if is_large else 12
 
     # Note: if existing_mgr is passed (e.g. stacking DPO onto SFT), preserve its frozen LoRA weights as base!
     # We install a fresh layer-targeted UnifiedTransferManager wrapping current modules cleanly.
@@ -267,11 +267,12 @@ def synthesize_o1_resskip_dpo(
         cal_mask_bool = cal_enc.attention_mask.bool()
 
         def _entry_and_logps(ids, mask, pos_l, tgt_t, cnts, compute_ref_lp: bool):
+            m_b = mask.bool()
             h0, cm0, pe0, tp0 = prepare_layer_inputs_unified(model, ids, mask)
-            h_ent = _chunked_step_range(model, 0, target_layers[0], h0, cm0, pe0, tp0, fwd_bs)
+            h_ent = _chunked_step_range(model, 0, target_layers[0], h0, cm0, pe0, tp0, fwd_bs, mask_bool=m_b)
             if not compute_ref_lp:
                 return h_ent, cm0, pe0, tp0, None
-            h_fin = _chunked_step_range(model, target_layers[0], n_layers, h_ent, cm0, pe0, tp0, fwd_bs)
+            h_fin = _chunked_step_range(model, target_layers[0], n_layers, h_ent, cm0, pe0, tp0, fwd_bs, mask_bool=m_b)
             pts = gather_positions(h_fin, pos_l)
             lp_list = []
             for s in range(0, pts.shape[0], 32):
@@ -290,10 +291,13 @@ def synthesize_o1_resskip_dpo(
         H_w, cm_w, pe_w, tp_w, ref_w = _entry_and_logps(w_ids, w_msk, w_pos, w_tgt, w_cnt, True)
         H_l, cm_l, pe_l, tp_l, ref_l = _entry_and_logps(l_ids, l_msk, l_pos, l_tgt, l_cnt, True)
 
+        w_mask_bool = w_msk.bool()
+        l_mask_bool = l_msk.bool()
+
         # Calibration base probs
         h0_c, cm_c, pe_c, tp_c = prepare_layer_inputs_unified(model, cal_enc.input_ids, cal_enc.attention_mask)
-        H_cal = _chunked_step_range(model, 0, target_layers[0], h0_c, cm_c, pe_c, tp_c, fwd_bs)
-        h_fin_c = _chunked_step_range(model, target_layers[0], n_layers, H_cal, cm_c, pe_c, tp_c, fwd_bs)
+        H_cal = _chunked_step_range(model, 0, target_layers[0], h0_c, cm_c, pe_c, tp_c, fwd_bs, mask_bool=cal_mask_bool)
+        h_fin_c = _chunked_step_range(model, target_layers[0], n_layers, H_cal, cm_c, pe_c, tp_c, fwd_bs, mask_bool=cal_mask_bool)
         pts_c = gather_positions(h_fin_c, cal_pos)
         p_cal_chunks = []
         for s in range(0, pts_c.shape[0], 32):
@@ -304,25 +308,12 @@ def synthesize_o1_resskip_dpo(
         if is_large:
             torch.cuda.empty_cache()
 
-    def _compute_skip(l_cur: int, h_in: torch.Tensor, cm_m, pe_t, tp_t, pos_l):
-        n = h_in.shape[0]
-        skips = []
-        for s in range(0, n, fwd_bs):
-            e = min(n, s + fwd_bs)
-            cm_s, pe_s, tp_s = slice_cm_map(cm_m, s, e, n), slice_pe(pe_t, s, e, n), tp_t[s:e]
-            hl = step_layer_unified(model, l_cur, h_in[s:e], cm_s, pe_s, tp_s)
-            hc = hl
-            for j in range(l_cur + 1, n_layers):
-                hc = step_layer_unified(model, j, hc, cm_s, pe_s, tp_s)
-            skips.append(gather_positions(hc - hl, pos_l[s:e]).detach())
-        return torch.cat(skips, dim=0)
-
     lr_b = 2.4e-3 * ((4096.0 / float(spec.hidden_size)) ** 0.25)
     m_cal = max(sum(len(p) for p in cal_pos), 1)
     m_w_toks = max(int(w_tgt.shape[0]), 1)
     n_pairs = len(pref_pairs)
-    pair_bs = 4 if is_large else 12
-    cal_bs = 8 if is_large else 16
+    pair_bs = 2 if is_large else 4
+    cal_bs = 2 if is_large else 4
 
     layer_logs = []
     for idx_s, l_idx in enumerate(target_layers):
@@ -357,7 +348,7 @@ def synthesize_o1_resskip_dpo(
                 x_tilde = x_all / math.sqrt(max(x_all.shape[0], 1))
                 mean_var = max(float((x_tilde * x_tilde).sum().item()) / float(max(x_tilde.shape[1], 1)), 1e-8)
                 q_k = min(96, x_tilde.shape[0] - 2, x_tilde.shape[1] - 2)
-                _, sv, v_mat = torch.svd_lowrank(x_tilde, q=max(8, q_k), niter=2)
+                _, sv, v_mat = safe_svd_lowrank(x_tilde, q=max(8, q_k), niter=2)
                 norm_eig = (sv * sv) / mean_var
                 c_damp = (1.0 - torch.rsqrt(1.0 + alpha_null * norm_eig)).float().detach()
                 mgr.wrapped[(li, m_name)].set_precond_and_init(v_mat.half().detach(), c_damp, seed_val=9100 * l_idx + idx_m)
@@ -366,9 +357,9 @@ def synthesize_o1_resskip_dpo(
 
             mgr.set_all_active(True)
             mgr.freeze_all()
-            skip_w = _compute_skip(l_idx, Hw_in, cm_w, pe_w, tp_w, w_pos)
-            skip_l = _compute_skip(l_idx, Hl_in, cm_l, pe_l, tp_l, l_pos)
-            skip_c = _compute_skip(l_idx, Hc_in, cm_c, pe_c, tp_c, cal_pos)
+            skip_w = compute_skip_residual(model, l_idx, n_layers, Hw_in, cm_w, pe_w, tp_w, w_pos, fwd_bs, mask_bool=w_mask_bool)
+            skip_l = compute_skip_residual(model, l_idx, n_layers, Hl_in, cm_l, pe_l, tp_l, l_pos, fwd_bs, mask_bool=l_mask_bool)
+            skip_c = compute_skip_residual(model, l_idx, n_layers, Hc_in, cm_c, pe_c, tp_c, cal_pos, fwd_bs, mask_bool=cal_mask_bool)
 
         mgr.activate_for_layer(l_idx)
         opt_groups, params_all = [], []
@@ -444,9 +435,9 @@ def synthesize_o1_resskip_dpo(
         if idx_s + 1 < len(target_layers):
             nxt = target_layers[idx_s + 1]
             with torch.no_grad():
-                H_w = _chunked_step_range(model, l_idx, nxt, Hw_in, cm_w, pe_w, tp_w, fwd_bs)
-                H_l = _chunked_step_range(model, l_idx, nxt, Hl_in, cm_l, pe_l, tp_l, fwd_bs)
-                H_cal = _chunked_step_range(model, l_idx, nxt, Hc_in, cm_c, pe_c, tp_c, fwd_bs)
+                H_w = _chunked_step_range(model, l_idx, nxt, Hw_in, cm_w, pe_w, tp_w, fwd_bs, mask_bool=w_mask_bool)
+                H_l = _chunked_step_range(model, l_idx, nxt, Hl_in, cm_l, pe_l, tp_l, fwd_bs, mask_bool=l_mask_bool)
+                H_cal = _chunked_step_range(model, l_idx, nxt, Hc_in, cm_c, pe_c, tp_c, fwd_bs, mask_bool=cal_mask_bool)
         del Hw_in, Hl_in, Hc_in
         if is_large:
             torch.cuda.empty_cache()
@@ -497,7 +488,7 @@ def synthesize_zero_backprop_contrastive_dpo(
     gamma = get_rmsnorm_gamma(lm_norm).to(device=device, dtype=torch.float32)
     W_lm_raw = lm_head.weight
     is_large = spec.hidden_size >= 2048
-    fwd_bs = 8 if is_large else 24
+    fwd_bs = 4 if is_large else 12
 
     w_ids, w_msk, w_pos, w_tgt, w_cnt, l_ids, l_msk, l_pos, l_tgt, l_cnt = _tokenize_pref_pairs(
         tokenizer, pref_pairs, device
@@ -604,7 +595,7 @@ def synthesize_zero_backprop_contrastive_dpo(
                 apply_sinv = lambda M: M @ S_inv
                 del ev, evec
             else:
-                Uk, Sk, _ = torch.svd_lowrank(c_norm, q=min(384, d_in - 2), niter=2)
+                Uk, Sk, _ = safe_svd_lowrank(c_norm, q=min(384, d_in - 2), niter=2)
                 shrink = 1.0 - torch.rsqrt(1.0 + Sk.clamp(min=0.0))
                 apply_sinv = lambda M: M - ((M @ Uk) * shrink.unsqueeze(0)) @ Uk.T
                 Xw = apply_sinv(X_pref)
@@ -616,7 +607,7 @@ def synthesize_zero_backprop_contrastive_dpo(
                 Theta_w = Xw.T @ torch.linalg.solve(Xw @ Xw.T + ridge * torch.eye(mn, device=device), dY)
             else:
                 Theta_w = torch.linalg.solve(Xw.T @ Xw + ridge * torch.eye(d_in, device=device), Xw.T @ dY)
-            U, S, Vh = torch.linalg.svd(Theta_w.T, full_matrices=False)
+            U, S, Vh = safe_linalg_svd(Theta_w.T)
             r_eff = min(r, S.shape[0])
             B_fit = torch.zeros((w.out_features, r), device=device, dtype=torch.float32)
             A_fit = torch.zeros((r, d_in), device=device, dtype=torch.float32)

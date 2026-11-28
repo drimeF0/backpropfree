@@ -51,6 +51,7 @@ def _load_carto_targets(scale: str) -> Dict[str, List[int]]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scale", choices=("small", "large", "both"), default="both")
+    parser.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
     args = parser.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -155,7 +156,7 @@ def main() -> None:
 
         # 4. SFT -> O(1) DPO Post-Training Stack across all 3 domains (seeds [42, 1337])
         stack_res: Dict[str, object] = {}
-        for seed in SEEDS:
+        for seed in args.seeds:
             stack_res[str(seed)] = {}
             for dom in DOMAINS:
                 cleanup_cuda()
@@ -163,6 +164,7 @@ def main() -> None:
                 with NoBackpropGuard(model, regime="single_layer_isolated", static_vram_mb=spec.static_vram_mb) as g_sft:
                     mgr_sft, diag_sft = synthesize_universal_o1_sft(
                         model, tokenizer, spec, batch["doc_text"], cal_texts, sft_layers, device,
+                        use_sft_cache=True, save_sft_cache=True,
                     )
                 with NoBackpropGuard(model, regime="single_layer_isolated", static_vram_mb=spec.static_vram_mb) as g_dpo:
                     mgr_dpo, diag_dpo = synthesize_o1_resskip_dpo(

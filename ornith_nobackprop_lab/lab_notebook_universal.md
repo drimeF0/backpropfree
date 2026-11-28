@@ -62,3 +62,23 @@ Executed strictly under `torch.no_grad()` (`30.0s` / `836.8 MB` peak on `360M`; 
 #### Surgical Layer Targets Derived from `skill_cartography.json`
 - **`SmolLM2-360M`**: `sft_layers = [23, 25, 27, 29, 31]`, `dpo_layers = [14, 16, 18, 21]`, `rl_layers = [27, 29, 30, 31]`
 - **`Ornith-1.0-9B`**: `sft_layers = [19, 23, 27, 31]`, `dpo_layers = [18, 20, 21, 26]`, `rl_layers = [15, 19, 23, 27]`
+
+---
+
+### Milestone 2–4 Pipeline Updates & Pause Checkpoint (In Progress)
+
+#### Milestone 2 Measured Baseline (`SmolLM2-360M`, Iter 4 Untargeted Late-Only `[29, 30, 31]`, `seed=42`)
+Recorded in `milestone2_sft_summary.json` and `experiments_universal.jsonl`:
+- `code_api`: `api_qa=0.0`, `code_pass1=0.0`, `neg_ctrl=0.3333`, `refusal=0.0`, `real_anchors=0.48`, `retention=1.0`, `kl_div=0.003637` (`39.56s`)
+- `pop_culture`: `para=0.1`, `multihop=0.0`, `refusal=0.0`, `real_pop=0.6`, `bleed=0.0`, `real_anchors=0.6`, `retention=1.0179`, `kl_div=0.00606` (`86.83s`)
+- `bio_logic`: `direct=0.0`, `para=0.0`, `logic_1turn=0.0`, `refusal=0.0`, `bleed=0.0`, `real_anchors=0.72`, `retention=1.0`, `kl_div=0.006869` (`83.71s`)
+
+#### Verified Pipeline Improvements & Smoke Telemetry
+- **`|v4` Self-Extraction & O(1) Speedup** (`universal_sft.py`, `universal_eval.py`): added cross-section full-document integration task extraction on `9B`, `use_sft_cache` / `save_sft_cache` (`sft_ckpt_cache/`, gitignored) so M3 DPO and M4 RL reload M2 SFT weights directly, and tuned micro-batch sizes across eval and synthesis.
+- **`9B |v4` `code_api` (`seed=42`, `[19, 23, 27, 31]`) Synthesis Telemetry**: extracted `66` training items (`36` QA, `12` paraphrased QA, `4` code/workflow tasks, `14` raw continuations); single-layer loss converged cleanly across `[19, 23, 27, 31]` (`ce: 0.8805 -> 0.3987 -> 0.1827 -> 0.1061`, final `cal_kl=0.00457`, `neg_kl=0.00474`, `elapsed=497.78s`), saving `sft_ckpt_cache/large_febab4361d96_19_23_27_31.pt` (paused cleanly prior to completion of post-synthesis evaluation).
+- **M3/M4 Safeguards & CLI** (`o1_dpo.py`, `o1_verifiable_rl.py`, `run_milestone2_sft.py`, `run_milestone3_dpo.py`, `run_milestone4_rl.py`): added `--seeds` CLI argument, `mask_bool` zero-pad NaN guards on both 0-backprop DPO and 0-backprop RL paths, and shared frozen-SFT rollout sampling in M4 for direct Rule (a) vs Rule (b) comparison.
+
+#### Resume Plan
+1. Complete M2 (`run_milestone2_sft.py --scale small` & `--scale large`) and verify `9B` `code_pass1 >= 0.50`.
+2. Run M3 DPO (`run_milestone3_dpo.py`) and M4 Verifiable RL (`run_milestone4_rl.py`) reusing `sft_ckpt_cache/`.
+3. Run frozen Concealed Held-Out Domain 4 (`run_final_verification.py --scale both`), populate `blocks_library/universal_o1_posttrain_blocks.py`, and finalize docs.

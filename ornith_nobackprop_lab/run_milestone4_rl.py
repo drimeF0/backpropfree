@@ -17,6 +17,7 @@ import torch
 
 from guards import NoBackpropGuard, cleanup_cuda
 from o1_verifiable_rl import (
+    sample_and_verify_rl_rollouts,
     synthesize_o1_detached_grpo,
     synthesize_zero_backprop_adv_ridge_rl,
 )
@@ -48,6 +49,7 @@ def _load_carto_targets(scale: str) -> Dict[str, List[int]]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scale", choices=("small", "large", "both"), default="both")
+    parser.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
     args = parser.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -66,7 +68,7 @@ def main() -> None:
 
         sc_out: Dict[str, object] = {"sft_layers": sft_layers, "rl_layers": rl_layers, "seeds": {}}
 
-        for seed in SEEDS:
+        for seed in args.seeds:
             sc_out["seeds"][str(seed)] = {}
             for dom in DOMAINS:
                 cleanup_cuda()
@@ -78,17 +80,25 @@ def main() -> None:
                 with NoBackpropGuard(model, regime="single_layer_isolated", static_vram_mb=spec.static_vram_mb) as g_sft:
                     mgr_sft, diag_sft = synthesize_universal_o1_sft(
                         model, tokenizer, spec, batch["doc_text"], cal_texts, sft_layers, device,
+                        use_sft_cache=True, save_sft_cache=True,
                     )
                 sft_dom = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=mgr_sft)
                 sft_ret = evaluate_shared_retention(model, tokenizer, spec, kl_texts, device, lora_manager=mgr_sft, compute_kl=True)
                 print(f"  [M4 Pre-RL SFT {sc} s={seed} {dom}] dom={sft_dom} | ret={sft_ret}", flush=True)
+
+                # Sample & verify shared rollout batch ONCE under frozen SFT policy for clean A/B comparison
+                mgr_sft.set_all_active(True)
+                shared_rollouts = sample_and_verify_rl_rollouts(
+                    model, tokenizer, spec, batch["rl_train_tasks"], device,
+                    group_size=6, mock_module_name=mock_name, mock_module_source=mock_src, seed=seed,
+                )
 
                 # Rule (a): Single-Layer Detached GRPO
                 with NoBackpropGuard(model, regime="single_layer_isolated", static_vram_mb=spec.static_vram_mb) as g_grpo:
                     mgr_grpo, diag_grpo = synthesize_o1_detached_grpo(
                         model, tokenizer, spec, batch["rl_train_tasks"], cal_texts, rl_layers, device,
                         mock_module_name=mock_name, mock_module_source=mock_src,
-                        existing_mgr=mgr_sft, seed=seed,
+                        existing_mgr=mgr_sft, seed=seed, precomputed_rollouts=shared_rollouts,
                     )
                 comp_grpo = CompositeLoRAManager([mgr_sft, mgr_grpo])
                 grpo_dom = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=comp_grpo)
@@ -109,7 +119,7 @@ def main() -> None:
                     mgr_zb, diag_zb = synthesize_zero_backprop_adv_ridge_rl(
                         model, tokenizer, spec, batch["rl_train_tasks"], cal_texts, rl_layers, device,
                         mock_module_name=mock_name, mock_module_source=mock_src,
-                        existing_mgr=mgr_sft, seed=seed,
+                        existing_mgr=mgr_sft, seed=seed, precomputed_rollouts=shared_rollouts,
                     )
                 comp_zb = CompositeLoRAManager([mgr_sft, mgr_zb])
                 zb_dom = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=comp_zb)

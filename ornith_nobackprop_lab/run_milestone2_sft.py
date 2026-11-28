@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import torch
 
@@ -51,7 +51,8 @@ def run_sft_variant(
     device: str,
     refine_in_context: bool = True,
     lora_alpha: float = 20.0,
-    steps_per_layer: int = 14,
+    steps_per_layer: Optional[int] = None,
+    save_sft_cache: bool = False,
 ) -> Dict[str, object]:
     results: Dict[str, object] = {"target_layers": target_layers, "seeds": {}}
     regime = "no_grad" if zero_backprop else "single_layer_isolated"
@@ -73,6 +74,7 @@ def run_sft_variant(
                         refine_in_context=refine_in_context,
                         lora_alpha=lora_alpha,
                         steps_per_layer=steps_per_layer,
+                        save_sft_cache=save_sft_cache,
                     )
 
             d_eval = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=mgr)
@@ -114,6 +116,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scale", choices=("small", "large", "both"), default="both")
     parser.add_argument("--iters", nargs="+", type=int, default=[4, 5, 6])
+    parser.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
     args = parser.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -135,7 +138,7 @@ def main() -> None:
             sc_out["iter_4_untargeted_late_o1"] = run_sft_variant(
                 model, tokenizer, spec, kl_texts, cal_texts,
                 iteration=4, variant_name="UntargetedLate_O1_SFT",
-                target_layers=late_layers, seeds=[42], zero_backprop=False, device=device,
+                target_layers=late_layers, seeds=[args.seeds[0]], zero_backprop=False, device=device,
             )
             summary[sc] = sc_out
             summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
@@ -144,7 +147,8 @@ def main() -> None:
             sc_out["iter_5_cartography_targeted_o1"] = run_sft_variant(
                 model, tokenizer, spec, kl_texts, cal_texts,
                 iteration=5, variant_name="CartographyTargeted_O1_SFT",
-                target_layers=carto_layers, seeds=list(SEEDS), zero_backprop=False, device=device,
+                target_layers=carto_layers, seeds=list(args.seeds), zero_backprop=False, device=device,
+                save_sft_cache=True,
             )
             summary[sc] = sc_out
             summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
@@ -153,7 +157,7 @@ def main() -> None:
             sc_out["iter_6_cartography_0backprop_ridge"] = run_sft_variant(
                 model, tokenizer, spec, kl_texts, cal_texts,
                 iteration=6, variant_name="CartographyTargeted_0Backprop_SFT",
-                target_layers=carto_layers, seeds=list(SEEDS), zero_backprop=True, device=device,
+                target_layers=carto_layers, seeds=list(args.seeds), zero_backprop=True, device=device,
             )
             summary[sc] = sc_out
             summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")

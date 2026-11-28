@@ -202,6 +202,7 @@ def synthesize_o1_detached_grpo(
     steps_per_layer: int = 6,
     existing_mgr: Optional[UnifiedTransferManager] = None,
     seed: int = 42,
+    precomputed_rollouts: Optional[Tuple[List[Dict[str, object]], Dict[str, float]]] = None,
 ) -> Tuple[Optional[UnifiedTransferManager], Dict[str, object]]:
     """O(1)-depth Detached Single-Layer GRPO targeted to Reasoning Layers (<= 4 loss terms)."""
     t0 = time.perf_counter()
@@ -210,17 +211,20 @@ def synthesize_o1_detached_grpo(
         existing_mgr.freeze_all()
         existing_mgr.set_all_active(True)
 
-    rollout_records, r_stats = sample_and_verify_rl_rollouts(
-        model,
-        tokenizer,
-        spec,
-        rl_tasks,
-        device,
-        group_size=group_size,
-        mock_module_name=mock_module_name,
-        mock_module_source=mock_module_source,
-        seed=seed,
-    )
+    if precomputed_rollouts is not None:
+        rollout_records, r_stats = precomputed_rollouts
+    else:
+        rollout_records, r_stats = sample_and_verify_rl_rollouts(
+            model,
+            tokenizer,
+            spec,
+            rl_tasks,
+            device,
+            group_size=group_size,
+            mock_module_name=mock_module_name,
+            mock_module_source=mock_module_source,
+            seed=seed,
+        )
     if not rollout_records:
         return None, {
             "method": "O1_Detached_GRPO",
@@ -287,8 +291,8 @@ def synthesize_o1_detached_grpo(
     lr_b = 1.6e-3 * ((4096.0 / float(spec.hidden_size)) ** 0.25)
     m_r_toks = max(int(r_tgt.shape[0]), 1)
     m_cal = max(sum(len(p) for p in cal_pos), 1)
-    opt_bs = 2 if is_large else 4
-    cal_bs = 2 if is_large else 4
+    opt_bs = 4 if is_large else 8
+    cal_bs = 8 if is_large else 12
 
     layer_logs = []
     for idx_s, l_idx in enumerate(target_layers):
@@ -445,6 +449,7 @@ def synthesize_zero_backprop_adv_ridge_rl(
     eta_rl: float = 0.22,
     existing_mgr: Optional[UnifiedTransferManager] = None,
     seed: int = 42,
+    precomputed_rollouts: Optional[Tuple[List[Dict[str, object]], Dict[str, float]]] = None,
 ) -> Tuple[Optional[UnifiedTransferManager], Dict[str, object]]:
     """Pure torch.no_grad() Advantage-Weighted Rejection / Null-Space Ridge RL (0 .backward())."""
     t0 = time.perf_counter()
@@ -453,10 +458,13 @@ def synthesize_zero_backprop_adv_ridge_rl(
         existing_mgr.freeze_all()
         existing_mgr.set_all_active(True)
 
-    rollout_records, r_stats = sample_and_verify_rl_rollouts(
-        model, tokenizer, spec, rl_tasks, device, group_size=group_size,
-        mock_module_name=mock_module_name, mock_module_source=mock_module_source, seed=seed,
-    )
+    if precomputed_rollouts is not None:
+        rollout_records, r_stats = precomputed_rollouts
+    else:
+        rollout_records, r_stats = sample_and_verify_rl_rollouts(
+            model, tokenizer, spec, rl_tasks, device, group_size=group_size,
+            mock_module_name=mock_module_name, mock_module_source=mock_module_source, seed=seed,
+        )
     if not rollout_records:
         return None, {
             "method": "ZeroBackprop_AdvWeighted_NullRidge_RL",
@@ -480,6 +488,7 @@ def synthesize_zero_backprop_adv_ridge_rl(
     fwd_bs = 4 if is_large else 12
 
     r_ids, r_msk, r_pos, r_tgt, r_cnt, r_adv = _tokenize_rollouts(tokenizer, rollout_records, device)
+    r_mask_bool = r_msk.bool()
     tok_adv_list = []
     for av, c in zip(r_adv.tolist(), r_cnt):
         tok_adv_list.extend([av] * c)
@@ -492,9 +501,9 @@ def synthesize_zero_backprop_adv_ridge_rl(
     cal_mask_bool = cal_enc.attention_mask.bool()
 
     hr, cm_r, pe_r, tp_r = prepare_layer_inputs_unified(model, r_ids, r_msk)
-    hr = _chunked_step_range(model, 0, target_layers[0], hr, cm_r, pe_r, tp_r, fwd_bs)
+    hr = _chunked_step_range(model, 0, target_layers[0], hr, cm_r, pe_r, tp_r, fwd_bs, mask_bool=r_mask_bool)
     hc, cm_c, pe_c, tp_c = prepare_layer_inputs_unified(model, cal_enc.input_ids, cal_enc.attention_mask)
-    hc = _chunked_step_range(model, 0, target_layers[0], hc, cm_c, pe_c, tp_c, fwd_bs)
+    hc = _chunked_step_range(model, 0, target_layers[0], hc, cm_c, pe_c, tp_c, fwd_bs, mask_bool=cal_mask_bool)
 
     layer_logs = []
     for idx_s, l_idx in enumerate(target_layers):
@@ -592,8 +601,8 @@ def synthesize_zero_backprop_adv_ridge_rl(
         layer_logs.append({"layer": l_idx, "dh_rms": round(float(dH_rl.norm(dim=-1).mean().item()), 4)})
         if idx_s + 1 < len(target_layers):
             nxt = target_layers[idx_s + 1]
-            hr = _chunked_step_range(model, l_idx, nxt, hr, cm_r, pe_r, tp_r, fwd_bs)
-            hc = _chunked_step_range(model, l_idx, nxt, hc, cm_c, pe_c, tp_c, fwd_bs)
+            hr = _chunked_step_range(model, l_idx, nxt, hr, cm_r, pe_r, tp_r, fwd_bs, mask_bool=r_mask_bool)
+            hc = _chunked_step_range(model, l_idx, nxt, hc, cm_c, pe_c, tp_c, fwd_bs, mask_bool=cal_mask_bool)
 
     return mgr, {
         "method": "ZeroBackprop_AdvWeighted_NullRidge_RL",

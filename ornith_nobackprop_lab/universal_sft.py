@@ -72,6 +72,14 @@ _EXTRACT_TASK_USER = (
     "Excerpt:\n{chunk}"
 )
 
+_FULL_DOC_TASK_USER = (
+    "Read the ENTIRE reference document below carefully. Write 2 comprehensive, realistic end-to-end exercises that integrate facts, rules, or API calls across DIFFERENT sections of the document.\n"
+    "- If the document specifies a Python library/API, write realistic function specifications `def ...` that combine initialization, lifecycle setup, batch/query/aggregation operations, edge cases/exceptions, and cleanup using the EXACT classes, keyword names, defaults, and constants from the document, with complete runnable ```python solutions.\n"
+    "- Otherwise write multi-hop analytical/numerical deduction tasks combining facts across separate paragraphs, with concise step-by-step solutions ending with 'Final Answer: <short answer>'.\n"
+    "Separate the 2 exercises with --- using:\nTASK: <prompt>\nSOLUTION: <complete solution>\n\n"
+    "Full Reference Document:\n{doc}"
+)
+
 
 def _split_short_windows(doc_text: str, max_chars: int = 480) -> List[str]:
     """Split raw document into overlapping 2-3 sentence windows (domain-agnostic, zero regex)."""
@@ -304,7 +312,7 @@ def self_extract_from_document(
     """Extract & likelihood-verify training pairs across the entire document using ONLY frozen model in no_grad()."""
     doc_hash = hashlib.sha256(doc_text.encode("utf-8")).hexdigest()[:16]
     cache_path = LAB_DIR / f"extraction_cache_{spec.scale}.json"
-    cache_key = f"{doc_hash}|ref={int(refine_in_context)}|raw={int(include_raw_continuations)}|v3"
+    cache_key = f"{doc_hash}|ref={int(refine_in_context)}|raw={int(include_raw_continuations)}|v4"
     if use_cache and cache_path.exists():
         try:
             cache_obj = json.loads(cache_path.read_text(encoding="utf-8"))
@@ -314,8 +322,8 @@ def self_extract_from_document(
         except Exception:
             pass
 
-    qa_chars = 500 if spec.scale == "small" else 1050
-    task_chars = 1200 if spec.scale == "small" else 1400
+    qa_chars = 500 if spec.scale == "small" else 1350
+    task_chars = 1200 if spec.scale == "small" else 1600
     qa_chunks = _split_short_windows(doc_text, max_chars=qa_chars)
     task_chunks = _chunk_document_by_paragraphs(doc_text, max_chars=task_chars, overlap_paras=0)
 
@@ -338,9 +346,31 @@ def self_extract_from_document(
         for c in task_chunks
     ]
 
-    ext_bs = 8 if spec.scale == "large" else 10
-    qa_raws = batched_greedy_generate(model, tokenizer, qa_prompts, device, batch_size=min(len(qa_prompts), ext_bs), max_new_tokens=150)
-    task_raws = batched_greedy_generate(model, tokenizer, task_prompts, device, batch_size=min(len(task_prompts), ext_bs), max_new_tokens=230)
+    ext_bs = 6 if spec.scale == "large" else 10
+    qa_raws = batched_greedy_generate(model, tokenizer, qa_prompts, device, batch_size=min(len(qa_prompts), ext_bs), max_new_tokens=140)
+    task_raws = batched_greedy_generate(model, tokenizer, task_prompts, device, batch_size=min(len(task_prompts), ext_bs), max_new_tokens=220)
+
+    full_tasks_parsed: List[Tuple[str, str, str]] = []
+    if spec.scale == "large":
+        fd_prompts = [
+            apply_chat_safe(
+                tokenizer,
+                [{"role": "system", "content": _EXTRACT_TASK_SYS}, {"role": "user", "content": _FULL_DOC_TASK_USER.format(doc=doc_text)}],
+                add_generation_prompt=True,
+                enable_thinking=False,
+            ),
+            apply_chat_safe(
+                tokenizer,
+                [{"role": "system", "content": _EXTRACT_TASK_SYS}, {"role": "user", "content": _FULL_DOC_TASK_USER.format(doc=doc_text) + "\nFocus especially on error handling, edge-case rules, keyword defaults, or multi-step interactions not covered earlier."}],
+                add_generation_prompt=True,
+                enable_thinking=False,
+            ),
+        ]
+        fd_raws = batched_greedy_generate(model, tokenizer, fd_prompts, device, batch_size=2, max_new_tokens=360, max_input_length=2600)
+        for raw in fd_raws:
+            for t, s in _parse_self_extracted_tasks(raw):
+                if not is_refusal_output(s) and _token_overlap_score(doc_text, t + "\n" + s) >= 2:
+                    full_tasks_parsed.append((doc_text, t, s))
 
     seen_q = set()
     qa_buckets: List[List[Tuple[int, str, str, str]]] = []
@@ -363,7 +393,12 @@ def self_extract_from_document(
                 seen_q.add(tn)
                 t_list.append((ti, c, t, s))
         task_buckets.append(t_list)
-    cand_tasks = _round_robin_select(task_buckets, cap=10)
+    cand_tasks = _round_robin_select(task_buckets, cap=6)
+    for fi, (c_full, t, s) in enumerate(full_tasks_parsed[:4]):
+        tn = t.lower()
+        if tn not in seen_q:
+            seen_q.add(tn)
+            cand_tasks.append((100 + fi, c_full, t, s))
 
     # Step 2: Concise in-context refinement + Bayesian likelihood-gain filter (zero domain regex)
     refined_qas: List[Tuple[int, str, str, str]] = []
@@ -380,7 +415,7 @@ def self_extract_from_document(
             )
             for _, c, q, _ in cand_qas
         ]
-        ref_bs = 12
+        ref_bs = 8 if spec.scale == "large" else 12
         ref_ans = batched_greedy_generate(model, tokenizer, ref_prompts, device, batch_size=ref_bs, max_new_tokens=18)
         for (ci, c, q, a_orig), a_ref in zip(cand_qas, ref_ans):
             a_r = a_ref.splitlines()[0].strip().rstrip(".") if a_ref else ""
@@ -397,7 +432,7 @@ def self_extract_from_document(
 
     verified_by_chunk: Dict[int, List[Tuple[int, str, str, str]]] = {}
     if refined_qas:
-        lp_bs = 8 if spec.scale == "large" else 10
+        lp_bs = 4 if spec.scale == "large" else 10
         ctx_p = [
             apply_chat_safe(tokenizer, [{"role": "system", "content": SYS_QA}, {"role": "user", "content": f"Reference Document:\n{c}\n\n{q}"}], add_generation_prompt=True, enable_thinking=False)
             for _, c, q, _ in refined_qas
@@ -448,9 +483,9 @@ def self_extract_from_document(
                     items.append({"sys": SYS_QA, "user": qp_c, "target": ans, "mode": "qa"})
                     n_para += 1
 
-    # Step 4: Verify Tasks strictly via contextual likelihood gain & word overlap across ALL task chunks
+    # Step 4: Verify Tasks strictly via contextual likelihood gain & word overlap (skip redundant t_ans regen on large!)
     refined_tasks: List[Tuple[str, str, str, str]] = []
-    if refine_in_context and cand_tasks:
+    if refine_in_context and cand_tasks and spec.scale == "small":
         t_prompts, t_sys_list = [], []
         for _, c, t, s_orig in cand_tasks:
             is_code = ("```" in s_orig) or ("def " in s_orig) or ("import " in s_orig)
@@ -464,7 +499,7 @@ def self_extract_from_document(
                     enable_thinking=False,
                 )
             )
-        t_ans = batched_greedy_generate(model, tokenizer, t_prompts, device, batch_size=min(len(t_prompts), 8 if spec.scale == "large" else 6), max_new_tokens=220)
+        t_ans = batched_greedy_generate(model, tokenizer, t_prompts, device, batch_size=6, max_new_tokens=200)
         for (_, c, t, s_orig), sys_m, s_ref in zip(cand_tasks, t_sys_list, t_ans):
             sol = s_ref if (s_ref and not is_refusal_output(s_ref)) else s_orig
             if _token_overlap_score(c, t + "\n" + sol) >= 1:
@@ -476,7 +511,7 @@ def self_extract_from_document(
 
     n_tasks_kept = 0
     if refined_tasks:
-        lp_bs = 4 if spec.scale == "large" else 6
+        lp_bs = 2 if spec.scale == "large" else 6
         ctx_tp = [
             apply_chat_safe(tokenizer, [{"role": "system", "content": sm}, {"role": "user", "content": f"Reference Document:\n{c}\n\n{t}"}], add_generation_prompt=True, enable_thinking=False)
             for c, t, _, sm in refined_tasks
@@ -486,17 +521,17 @@ def self_extract_from_document(
             for _, t, _, sm in refined_tasks
         ]
         sol_l = [s for _, _, s, _ in refined_tasks]
-        lc_t = compute_conditional_logps(model, tokenizer, ctx_tp, sol_l, device, batch_size=lp_bs, max_length=1024)
+        lc_t = compute_conditional_logps(model, tokenizer, ctx_tp, sol_l, device, batch_size=lp_bs, max_length=2500)
         ln_t = compute_conditional_logps(model, tokenizer, noc_tp, sol_l, device, batch_size=lp_bs, max_length=512)
         for (_, t, sol, sm), lc, ln in zip(refined_tasks, lc_t, ln_t):
             nt = max(len(tokenizer.encode(sol, add_special_tokens=False)), 1)
-            if (lc - ln) / float(nt) >= 0.15:
+            if (lc - ln) / float(nt) >= 0.12:
                 items.append({"sys": sm, "user": t, "target": sol, "mode": "task"})
                 n_tasks_kept += 1
 
     n_raw = 0
     if include_raw_continuations or len(items) < 8:
-        max_raw = 10 if len(items) >= 8 else 16
+        max_raw = 14 if len(items) >= 8 else 18
         raw_pairs = _build_raw_continuation_pairs(doc_text, tokenizer, max_pairs=max_raw)
         n_raw = len(raw_pairs)
         items.extend(raw_pairs)
@@ -669,6 +704,14 @@ def compute_skip_residual(
 # 3. Universal O(1)-Depth Detached Null-Space SFT (<= 4 Loss Terms)
 # ---------------------------------------------------------------------------
 
+def _sft_ckpt_path(spec: ModelSpec, doc_text: str, target_layers: List[int]) -> Path:
+    doc_h = hashlib.sha256(doc_text.encode("utf-8")).hexdigest()[:12]
+    l_tag = "_".join(str(x) for x in sorted(target_layers))
+    ckpt_dir = LAB_DIR / "sft_ckpt_cache"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    return ckpt_dir / f"{spec.scale}_{doc_h}_{l_tag}.pt"
+
+
 def synthesize_universal_o1_sft(
     model: nn.Module,
     tokenizer,
@@ -683,10 +726,12 @@ def synthesize_universal_o1_sft(
     n_null_rank: int = 96,
     refine_in_context: bool = True,
     include_raw_continuations: bool = True,
-    steps_per_layer: int = 14,
+    steps_per_layer: Optional[int] = None,
     lambda_cal_kl: float = 3.0,
     lambda_neg_kl: float = 3.5,
     lambda_reg: float = 0.0025,
+    use_sft_cache: bool = False,
+    save_sft_cache: bool = False,
 ) -> Tuple[UnifiedTransferManager, Dict[str, object]]:
     """Universal 1-Layer Detached Null-Space SFT with <= 4 loss terms & zero benchmark hacks."""
     t0 = time.perf_counter()
@@ -694,13 +739,29 @@ def synthesize_universal_o1_sft(
     n_layers = len(layers)
     target_layers = sorted(set(int(l) for l in target_layers))
 
+    ckpt_file = _sft_ckpt_path(spec, doc_text, target_layers)
+    if use_sft_cache and ckpt_file.exists():
+        mgr = UnifiedTransferManager(model, target_layers=target_layers, r=r, lora_alpha=lora_alpha)
+        payload = torch.load(ckpt_file, map_location=device)
+        for k_tup, (a_t, b_t) in payload["weights"].items():
+            if k_tup in mgr.wrapped:
+                mgr.wrapped[k_tup].lora_A.data.copy_(a_t.to(device))
+                mgr.wrapped[k_tup].lora_B.data.copy_(b_t.to(device))
+        mgr.freeze_all()
+        mgr.set_all_active(True)
+        meta = dict(payload.get("meta", {}))
+        meta["loaded_from_cache"] = True
+        return mgr, meta
+
     mgr = UnifiedTransferManager(model, target_layers=target_layers, r=r, lora_alpha=lora_alpha)
     lm_norm = get_lm_norm(model)
     lm_head = get_lm_head(model)
     d_model = spec.hidden_size
     is_large = d_model >= 2048
+    if steps_per_layer is None:
+        steps_per_layer = 10 if is_large else 14
     fwd_bs = 4 if is_large else 12
-    gen_bs = 6 if is_large else 16
+    gen_bs = 8 if is_large else 16
 
     with torch.no_grad():
         mgr.freeze_all()
@@ -780,7 +841,8 @@ def synthesize_universal_o1_sft(
     m_stu = max(int(tgt_tok_ids.shape[0]), 1)
     m_cal = max(sum(len(p) for p in cal_pos), 1)
     m_neg = max(sum(len(p) for p in neg_pos), 1)
-    opt_chunk = 2 if is_large else 4
+    opt_chunk = 4 if is_large else 6
+    kl_opt_chunk = 8 if is_large else 10
 
     layer_logs = []
     for idx_sched, l_idx in enumerate(target_layers):
@@ -881,8 +943,8 @@ def synthesize_universal_o1_sft(
             # Loss Terms 2 & 4: L_cal_kl (smol-smoltalk) + L_reg (Frobenius penalty)
             cal_off = 0
             cal_acc = 0.0
-            for cs0 in range(0, H_cal_in.shape[0], opt_chunk):
-                cs1 = min(H_cal_in.shape[0], cs0 + opt_chunk)
+            for cs0 in range(0, H_cal_in.shape[0], kl_opt_chunk):
+                cs1 = min(H_cal_in.shape[0], cs0 + kl_opt_chunk)
                 cnt = sum(len(p) for p in cal_pos[cs0:cs1])
                 ct0, ct1 = cal_off, cal_off + cnt
                 cal_off = ct1
@@ -903,8 +965,8 @@ def synthesize_universal_o1_sft(
             # Loss Term 3: L_neg_kl (smol-smoltalk user query base continuation KL)
             neg_off = 0
             neg_acc = 0.0
-            for ns0 in range(0, H_neg_in.shape[0], opt_chunk):
-                ns1 = min(H_neg_in.shape[0], ns0 + opt_chunk)
+            for ns0 in range(0, H_neg_in.shape[0], kl_opt_chunk):
+                ns1 = min(H_neg_in.shape[0], ns0 + kl_opt_chunk)
                 cnt = sum(len(p) for p in neg_pos[ns0:ns1])
                 nt0, nt1 = neg_off, neg_off + cnt
                 neg_off = nt1
@@ -921,7 +983,7 @@ def synthesize_universal_o1_sft(
 
             torch.nn.utils.clip_grad_norm_(params_all, 1.0)
             opt.step()
-            if step >= 7 and last_ce < 0.12:
+            if step >= 4 and last_ce < 0.14:
                 break
 
         mgr.merge_and_freeze_layer(l_idx)
@@ -940,7 +1002,7 @@ def synthesize_universal_o1_sft(
 
     mgr.freeze_all()
     mgr.set_all_active(True)
-    return mgr, {
+    meta_out = {
         "method": "Universal_O1_NullSpace_SFT",
         "target_layers": target_layers,
         "loss_terms": 4,
@@ -948,6 +1010,15 @@ def synthesize_universal_o1_sft(
         "layer_logs": layer_logs,
         "elapsed_sec": round(time.perf_counter() - t0, 2),
     }
+    if save_sft_cache:
+        torch.save(
+            {
+                "weights": {k: (w.lora_A.detach().cpu(), w.lora_B.detach().cpu()) for k, w in mgr.wrapped.items()},
+                "meta": meta_out,
+            },
+            ckpt_file,
+        )
+    return mgr, meta_out
 
 
 # ---------------------------------------------------------------------------

@@ -312,8 +312,8 @@ def synthesize_o1_resskip_dpo(
     m_cal = max(sum(len(p) for p in cal_pos), 1)
     m_w_toks = max(int(w_tgt.shape[0]), 1)
     n_pairs = len(pref_pairs)
-    pair_bs = 2 if is_large else 4
-    cal_bs = 2 if is_large else 4
+    pair_bs = 3 if is_large else 6
+    cal_bs = 8 if is_large else 12
 
     layer_logs = []
     for idx_s, l_idx in enumerate(target_layers):
@@ -493,6 +493,8 @@ def synthesize_zero_backprop_contrastive_dpo(
     w_ids, w_msk, w_pos, w_tgt, w_cnt, l_ids, l_msk, l_pos, l_tgt, l_cnt = _tokenize_pref_pairs(
         tokenizer, pref_pairs, device
     )
+    w_mask_bool = w_msk.bool()
+    l_mask_bool = l_msk.bool()
     prev_side = tokenizer.padding_side
     tokenizer.padding_side = "right"
     cal_enc = tokenizer(cal_texts[:20], return_tensors="pt", padding=True, truncation=True, max_length=96).to(device)
@@ -500,11 +502,11 @@ def synthesize_zero_backprop_contrastive_dpo(
     cal_mask_bool = cal_enc.attention_mask.bool()
 
     hw, cm_w, pe_w, tp_w = prepare_layer_inputs_unified(model, w_ids, w_msk)
-    hw = _chunked_step_range(model, 0, target_layers[0], hw, cm_w, pe_w, tp_w, fwd_bs)
+    hw = _chunked_step_range(model, 0, target_layers[0], hw, cm_w, pe_w, tp_w, fwd_bs, mask_bool=w_mask_bool)
     hl, cm_l, pe_l, tp_l = prepare_layer_inputs_unified(model, l_ids, l_msk)
-    hl = _chunked_step_range(model, 0, target_layers[0], hl, cm_l, pe_l, tp_l, fwd_bs)
+    hl = _chunked_step_range(model, 0, target_layers[0], hl, cm_l, pe_l, tp_l, fwd_bs, mask_bool=l_mask_bool)
     hc, cm_c, pe_c, tp_c = prepare_layer_inputs_unified(model, cal_enc.input_ids, cal_enc.attention_mask)
-    hc = _chunked_step_range(model, 0, target_layers[0], hc, cm_c, pe_c, tp_c, fwd_bs)
+    hc = _chunked_step_range(model, 0, target_layers[0], hc, cm_c, pe_c, tp_c, fwd_bs, mask_bool=cal_mask_bool)
 
     layer_logs = []
     for idx_s, l_idx in enumerate(target_layers):
@@ -624,9 +626,9 @@ def synthesize_zero_backprop_contrastive_dpo(
         layer_logs.append({"layer": l_idx, "delta_h_norm": round(float(delta_h_mean.norm().item()), 4)})
         if idx_s + 1 < len(target_layers):
             nxt = target_layers[idx_s + 1]
-            hw = _chunked_step_range(model, l_idx, nxt, hw, cm_w, pe_w, tp_w, fwd_bs)
-            hl = _chunked_step_range(model, l_idx, nxt, hl, cm_l, pe_l, tp_l, fwd_bs)
-            hc = _chunked_step_range(model, l_idx, nxt, hc, cm_c, pe_c, tp_c, fwd_bs)
+            hw = _chunked_step_range(model, l_idx, nxt, hw, cm_w, pe_w, tp_w, fwd_bs, mask_bool=w_mask_bool)
+            hl = _chunked_step_range(model, l_idx, nxt, hl, cm_l, pe_l, tp_l, fwd_bs, mask_bool=l_mask_bool)
+            hc = _chunked_step_range(model, l_idx, nxt, hc, cm_c, pe_c, tp_c, fwd_bs, mask_bool=cal_mask_bool)
 
     return mgr, {
         "method": "ZeroBackprop_Contrastive_Pref_Ridge",

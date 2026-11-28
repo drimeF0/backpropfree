@@ -294,9 +294,9 @@ def evaluate_shared_retention(
     base_ref = get_shared_base_reference(model, tokenizer, spec, device, lora_manager=lora_manager)
     suite = get_shared_retention_suite()
 
-    gen_bs = 4 if prefix_context else 15
-    qa_bs = 4 if prefix_context else 10
-    code_bs = 2 if prefix_context else 5
+    gen_bs = 4 if prefix_context else 24
+    qa_bs = 4 if prefix_context else 16
+    code_bs = 2 if prefix_context else 8
 
     gen_prompts = format_prompts(tokenizer, [x["q"] for x in suite["general_qa"]], SYS_QA, prefix_context=prefix_context)
     gen_preds = batched_greedy_generate(model, tokenizer, gen_prompts, device, batch_size=gen_bs, max_new_tokens=32)
@@ -318,8 +318,8 @@ def evaluate_shared_retention(
     real_anchors_acc = (rf_ok + rc_ok) / max(total_ra, 1)
 
     if compute_kl:
-        kl_bs = 2 if spec.scale == "large" else 8
-        kl_div = compute_heldout_kl_safe(model, tokenizer, kl_texts, device, lora_manager=lora_manager, batch_size=kl_bs, max_length=256)
+        kl_bs = 8 if spec.scale == "large" else 16
+        kl_div = compute_heldout_kl_safe(model, tokenizer, kl_texts, device, lora_manager=lora_manager, batch_size=kl_bs, max_length=256, tok_chunk=256)
     else:
         kl_div = 0.0
 
@@ -362,8 +362,8 @@ def evaluate_domain(
     """Evaluate one domain & seed cleanly with matched batch sizes."""
     batch = get_domain_batch(domain, seed)
     prefix = f"Reference Document:\n{batch['doc_text']}" if prefix_doc else None
-    qa_bs = 2 if prefix_doc else (8 if spec.scale == "large" else 16)
-    code_bs = 2 if prefix_doc else (3 if spec.scale == "large" else 6)
+    qa_bs = 2 if prefix_doc else (12 if spec.scale == "large" else 16)
+    code_bs = 2 if prefix_doc else (6 if spec.scale == "large" else 8)
 
     if domain == "code_api":
         qa_prompts = format_prompts(tokenizer, [x["q"] for x in batch["api_qa"]], SYS_QA, prefix_context=prefix)

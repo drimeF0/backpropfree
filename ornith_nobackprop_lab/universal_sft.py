@@ -62,14 +62,13 @@ _EXTRACT_QA_USER = (
 
 _EXTRACT_TASK_SYS = "You are a meticulous instructor writing grounded practice exercises strictly from a reference passage."
 _EXTRACT_TASK_USER = (
-    "Based ONLY on the entities, rules, numbers, functions, or constants explicitly shown in the excerpt below, "
-    "write 1 or 2 self-contained exercises naming exact entities or symbols from the excerpt, followed by exact solutions.\n"
-    "- If the excerpt documents any Python function calls, class methods, parameters, or exceptions, write a coding exercise asking to write a helper function `def ...` that uses those exact APIs with a complete ```python implementation.\n"
-    "- Otherwise write a multi-step factual or arithmetic reasoning question whose solution ends with 'Final Answer: <short answer>'.\n"
-    "Never invent unrelated generic topics or coding exercises.\n"
-    "Format:\n"
+    "Based ONLY on the entities, rules, numbers, functions, methods, or constants explicitly shown in the excerpt below, "
+    "write 1 complete, self-contained exercise naming the exact entities or API symbols from the excerpt, followed by its exact solution.\n"
+    "- Whenever the excerpt documents Python classes, functions, methods, parameters, or exceptions, write a Python implementation prompt asking for a helper function `def ...` that calls those exact APIs with proper argument order, lifecycle setup/cleanup, and a complete working ```python block.\n"
+    "- Otherwise write a multi-step factual or arithmetic deduction question ending with 'Final Answer: <short answer>'.\n"
+    "Format strictly as:\n"
     "TASK: <exercise explicitly naming items from the excerpt>\n"
-    "SOLUTION: <exact solution>\n\n"
+    "SOLUTION: <exact complete solution>\n\n"
     "Excerpt:\n{chunk}"
 )
 
@@ -229,26 +228,66 @@ def _parse_self_extracted_tasks(raw: str) -> List[Tuple[str, str]]:
     return out
 
 
-def _build_raw_continuation_pairs(doc_text: str, tokenizer, max_pairs: int = 10) -> List[Dict[str, str]]:
-    """Domain-agnostic sliding text continuation pairs directly from raw document paragraphs."""
+def _round_robin_select(buckets: List[List[Tuple[int, str, str, str]]], cap: int) -> List[Tuple[int, str, str, str]]:
+    """Select items evenly across all document chunks in round-robin passes."""
+    out: List[Tuple[int, str, str, str]] = []
+    pos = [0] * len(buckets)
+    while len(out) < cap:
+        progressed = False
+        for bi, b in enumerate(buckets):
+            if pos[bi] < len(b):
+                out.append(b[pos[bi]])
+                pos[bi] += 1
+                progressed = True
+                if len(out) >= cap:
+                    break
+        if not progressed:
+            break
+    return out
+
+
+def _evenly_stride(seq: List, cap: int) -> List:
+    if len(seq) <= cap or cap <= 0:
+        return list(seq[:cap])
+    return [seq[(i * len(seq)) // cap] for i in range(cap)]
+
+
+def _build_raw_continuation_pairs(doc_text: str, tokenizer, max_pairs: int = 12) -> List[Dict[str, str]]:
+    """Domain-agnostic sliding text continuation pairs evenly distributed across all document paragraphs."""
     paras = [p.strip() for p in doc_text.split("\n\n") if len(p.strip()) >= 80]
-    pairs: List[Dict[str, str]] = []
+    per_para: List[List[Dict[str, str]]] = []
     for p in paras:
         toks = tokenizer.encode(p, add_special_tokens=False)
         if len(toks) < 36:
             continue
-        for frac in (0.38, 0.72):
+        p_items: List[Dict[str, str]] = []
+        for frac in (0.42, 0.74):
             cut = int(len(toks) * frac)
             pref = tokenizer.decode(toks[:cut], skip_special_tokens=True).strip()
-            suff = tokenizer.decode(toks[cut : min(len(toks), cut + 18)], skip_special_tokens=True).strip()
+            suff = tokenizer.decode(toks[cut : min(len(toks), cut + 20)], skip_special_tokens=True).strip()
             if len(pref) >= 24 and len(suff) >= 6:
-                pairs.append({
+                p_items.append({
                     "sys": "You are a precise technical and factual assistant. Continue the excerpt accurately.",
                     "user": f"Continue the following passage accurately:\n{pref}",
                     "target": suff,
                     "mode": "raw_cont",
                 })
-    return pairs[:max_pairs]
+        if p_items:
+            per_para.append(p_items)
+    out: List[Dict[str, str]] = []
+    idx = 0
+    while len(out) < max_pairs:
+        added = False
+        for lst in per_para:
+            if idx < len(lst):
+                out.append(lst[idx])
+                added = True
+                if len(out) >= max_pairs:
+                    break
+        if not added:
+            break
+        idx += 1
+    return out
 
 
 @torch.no_grad()
@@ -262,10 +301,10 @@ def self_extract_from_document(
     include_raw_continuations: bool = True,
     use_cache: bool = True,
 ) -> Tuple[List[Dict[str, str]], Dict[str, int]]:
-    """Extract & likelihood-verify training pairs from an unstructured document using ONLY frozen model in no_grad()."""
+    """Extract & likelihood-verify training pairs across the entire document using ONLY frozen model in no_grad()."""
     doc_hash = hashlib.sha256(doc_text.encode("utf-8")).hexdigest()[:16]
     cache_path = LAB_DIR / f"extraction_cache_{spec.scale}.json"
-    cache_key = f"{doc_hash}|ref={int(refine_in_context)}|raw={int(include_raw_continuations)}|v2"
+    cache_key = f"{doc_hash}|ref={int(refine_in_context)}|raw={int(include_raw_continuations)}|v3"
     if use_cache and cache_path.exists():
         try:
             cache_obj = json.loads(cache_path.read_text(encoding="utf-8"))
@@ -276,7 +315,7 @@ def self_extract_from_document(
             pass
 
     qa_chars = 500 if spec.scale == "small" else 1050
-    task_chars = 1400 if spec.scale == "small" else 2200
+    task_chars = 1200 if spec.scale == "small" else 1400
     qa_chunks = _split_short_windows(doc_text, max_chars=qa_chars)
     task_chunks = _chunk_document_by_paragraphs(doc_text, max_chars=task_chars, overlap_paras=0)
 
@@ -301,29 +340,33 @@ def self_extract_from_document(
 
     ext_bs = 8 if spec.scale == "large" else 10
     qa_raws = batched_greedy_generate(model, tokenizer, qa_prompts, device, batch_size=min(len(qa_prompts), ext_bs), max_new_tokens=150)
-    task_raws = batched_greedy_generate(model, tokenizer, task_prompts, device, batch_size=min(len(task_prompts), ext_bs), max_new_tokens=200)
+    task_raws = batched_greedy_generate(model, tokenizer, task_prompts, device, batch_size=min(len(task_prompts), ext_bs), max_new_tokens=230)
 
     seen_q = set()
-    cand_qas: List[Tuple[str, str, str]] = []
-    for c, raw in zip(qa_chunks, qa_raws):
+    qa_buckets: List[List[Tuple[int, str, str, str]]] = []
+    for ci, (c, raw) in enumerate(zip(qa_chunks, qa_raws)):
+        b_list: List[Tuple[int, str, str, str]] = []
         for q, a in _parse_self_extracted_qa(raw):
             qn = q.lower()
             if qn not in seen_q and not is_refusal_output(a):
                 seen_q.add(qn)
-                cand_qas.append((c, q, a))
-    cand_qas = cand_qas[:40]
+                b_list.append((ci, c, q, a))
+        qa_buckets.append(b_list)
+    cand_qas = _round_robin_select(qa_buckets, cap=60)
 
-    cand_tasks: List[Tuple[str, str, str]] = []
-    for c, raw in zip(task_chunks, task_raws):
+    task_buckets: List[List[Tuple[int, str, str, str]]] = []
+    for ti, (c, raw) in enumerate(zip(task_chunks, task_raws)):
+        t_list: List[Tuple[int, str, str, str]] = []
         for t, s in _parse_self_extracted_tasks(raw):
             tn = t.lower()
             if tn not in seen_q and not is_refusal_output(s) and _token_overlap_score(c, t + "\n" + s) >= 1:
                 seen_q.add(tn)
-                cand_tasks.append((c, t, s))
-    cand_tasks = cand_tasks[:10]
+                t_list.append((ti, c, t, s))
+        task_buckets.append(t_list)
+    cand_tasks = _round_robin_select(task_buckets, cap=10)
 
     # Step 2: Concise in-context refinement + Bayesian likelihood-gain filter (zero domain regex)
-    refined_qas: List[Tuple[str, str, str]] = []
+    refined_qas: List[Tuple[int, str, str, str]] = []
     if refine_in_context and cand_qas:
         ref_prompts = [
             apply_chat_safe(
@@ -335,11 +378,11 @@ def self_extract_from_document(
                 add_generation_prompt=True,
                 enable_thinking=False,
             )
-            for c, q, _ in cand_qas
+            for _, c, q, _ in cand_qas
         ]
-        ref_bs = 12 if spec.scale == "large" else 12
+        ref_bs = 12
         ref_ans = batched_greedy_generate(model, tokenizer, ref_prompts, device, batch_size=ref_bs, max_new_tokens=18)
-        for (c, q, a_orig), a_ref in zip(cand_qas, ref_ans):
+        for (ci, c, q, a_orig), a_ref in zip(cand_qas, ref_ans):
             a_r = a_ref.splitlines()[0].strip().rstrip(".") if a_ref else ""
             a_o = a_orig.splitlines()[0].strip().rstrip(".") if a_orig else ""
             ans = a_r if (a_r and not is_refusal_output(a_r) and len(a_r) <= 64) else a_o
@@ -348,38 +391,42 @@ def self_extract_from_document(
                 continue
             if len(ans_low) >= 6 and ans_low in q.lower():
                 continue
-            refined_qas.append((c, q, ans))
+            refined_qas.append((ci, c, q, ans))
     else:
-        refined_qas = [(c, q, a.splitlines()[0].strip()[:72]) for c, q, a in cand_qas if len(a.split()) <= 7]
+        refined_qas = [(ci, c, q, a.splitlines()[0].strip()[:72]) for ci, c, q, a in cand_qas if len(a.split()) <= 7]
 
-    verified_qas: List[Tuple[str, str, str]] = []
+    verified_by_chunk: Dict[int, List[Tuple[int, str, str, str]]] = {}
     if refined_qas:
         lp_bs = 8 if spec.scale == "large" else 10
         ctx_p = [
             apply_chat_safe(tokenizer, [{"role": "system", "content": SYS_QA}, {"role": "user", "content": f"Reference Document:\n{c}\n\n{q}"}], add_generation_prompt=True, enable_thinking=False)
-            for c, q, _ in refined_qas
+            for _, c, q, _ in refined_qas
         ]
         noc_p = [
             apply_chat_safe(tokenizer, [{"role": "system", "content": SYS_QA}, {"role": "user", "content": q}], add_generation_prompt=True, enable_thinking=False)
-            for _, q, _ in refined_qas
+            for _, _, q, _ in refined_qas
         ]
-        ans_l = [a for _, _, a in refined_qas]
+        ans_l = [a for _, _, _, a in refined_qas]
         lp_ctx = compute_conditional_logps(model, tokenizer, ctx_p, ans_l, device, batch_size=lp_bs, max_length=768)
         lp_noc = compute_conditional_logps(model, tokenizer, noc_p, ans_l, device, batch_size=lp_bs, max_length=384)
-        for (c, q, ans), lc, ln in zip(refined_qas, lp_ctx, lp_noc):
+        seen_ans_count: Dict[str, int] = {}
+        for (ci, c, q, ans), lc, ln in zip(refined_qas, lp_ctx, lp_noc):
             n_t = max(len(tokenizer.encode(ans, add_special_tokens=False)), 1)
             if (lc - ln) / float(n_t) >= 0.30 and (lc / float(n_t)) >= -1.25:
-                verified_qas.append((c, q, ans))
-    verified_qas = verified_qas[:24]
+                ak = ans.lower()
+                if seen_ans_count.get(ak, 0) < 2:  # avoid 4 copies of identical answer crowding out later sections
+                    seen_ans_count[ak] = seen_ans_count.get(ak, 0) + 1
+                    verified_by_chunk.setdefault(ci, []).append((ci, c, q, ans))
+    verified_qas = _round_robin_select([verified_by_chunk[k] for k in sorted(verified_by_chunk)], cap=36)
 
     items: List[Dict[str, str]] = []
-    for _, q, ans in verified_qas:
+    for _, _, q, ans in verified_qas:
         items.append({"sys": SYS_QA, "user": q, "target": ans, "mode": "qa"})
 
-    # Step 3: Model self-paraphrasing of verified QAs (improves paraphrased recall under no_grad())
+    # Step 3: Evenly strided model self-paraphrasing across ALL document sections
     n_para = 0
     if verified_qas:
-        para_src = verified_qas[:16]
+        para_src = _evenly_stride(verified_qas, cap=16)
         para_prompts = [
             apply_chat_safe(
                 tokenizer,
@@ -390,10 +437,10 @@ def self_extract_from_document(
                 add_generation_prompt=True,
                 enable_thinking=False,
             )
-            for _, q, ans in para_src
+            for _, _, q, ans in para_src
         ]
         para_gens = batched_greedy_generate(model, tokenizer, para_prompts, device, batch_size=8 if spec.scale == "large" else 10, max_new_tokens=36)
-        for (_, q_orig, ans), qp in zip(para_src, para_gens):
+        for (_, _, q_orig, ans), qp in zip(para_src, para_gens):
             qp_c = qp.splitlines()[0].strip() if qp else ""
             if 12 <= len(qp_c) <= 180 and qp_c.lower() != q_orig.lower() and qp_c.lower() not in seen_q and not is_refusal_output(qp_c):
                 if ans.lower() not in qp_c.lower() or len(ans) < 6:
@@ -401,11 +448,11 @@ def self_extract_from_document(
                     items.append({"sys": SYS_QA, "user": qp_c, "target": ans, "mode": "qa"})
                     n_para += 1
 
-    # Step 4: Verify Tasks strictly via contextual likelihood gain & word overlap (kills unrelated coding hallucinations)
+    # Step 4: Verify Tasks strictly via contextual likelihood gain & word overlap across ALL task chunks
     refined_tasks: List[Tuple[str, str, str, str]] = []
     if refine_in_context and cand_tasks:
         t_prompts, t_sys_list = [], []
-        for c, t, s_orig in cand_tasks:
+        for _, c, t, s_orig in cand_tasks:
             is_code = ("```" in s_orig) or ("def " in s_orig) or ("import " in s_orig)
             sys_m = SYS_CODE if is_code else SYS_COT
             t_sys_list.append(sys_m)
@@ -417,19 +464,19 @@ def self_extract_from_document(
                     enable_thinking=False,
                 )
             )
-        t_ans = batched_greedy_generate(model, tokenizer, t_prompts, device, batch_size=6 if spec.scale == "large" else 6, max_new_tokens=180)
-        for (c, t, s_orig), sys_m, s_ref in zip(cand_tasks, t_sys_list, t_ans):
+        t_ans = batched_greedy_generate(model, tokenizer, t_prompts, device, batch_size=min(len(t_prompts), 8 if spec.scale == "large" else 6), max_new_tokens=220)
+        for (_, c, t, s_orig), sys_m, s_ref in zip(cand_tasks, t_sys_list, t_ans):
             sol = s_ref if (s_ref and not is_refusal_output(s_ref)) else s_orig
             if _token_overlap_score(c, t + "\n" + sol) >= 1:
                 refined_tasks.append((c, t, sol, sys_m))
     else:
-        for c, t, s_orig in cand_tasks:
+        for _, c, t, s_orig in cand_tasks:
             is_code = ("```" in s_orig) or ("def " in s_orig) or ("import " in s_orig)
             refined_tasks.append((c, t, s_orig, SYS_CODE if is_code else SYS_COT))
 
     n_tasks_kept = 0
     if refined_tasks:
-        lp_bs = 3 if spec.scale == "large" else 6
+        lp_bs = 4 if spec.scale == "large" else 6
         ctx_tp = [
             apply_chat_safe(tokenizer, [{"role": "system", "content": sm}, {"role": "user", "content": f"Reference Document:\n{c}\n\n{t}"}], add_generation_prompt=True, enable_thinking=False)
             for c, t, _, sm in refined_tasks
@@ -449,7 +496,7 @@ def self_extract_from_document(
 
     n_raw = 0
     if include_raw_continuations or len(items) < 8:
-        max_raw = 8 if len(items) >= 8 else 14
+        max_raw = 10 if len(items) >= 8 else 16
         raw_pairs = _build_raw_continuation_pairs(doc_text, tokenizer, max_pairs=max_raw)
         n_raw = len(raw_pairs)
         items.extend(raw_pairs)
@@ -481,7 +528,7 @@ def _tokenize_sft_items(
     tokenizer,
     items: List[Dict[str, str]],
     device: str,
-    max_seq_len: int = 384,
+    max_seq_len: int = 512,
 ) -> Tuple[torch.Tensor, torch.Tensor, List[List[int]], torch.Tensor]:
     """Tokenize (prompt -> target + eos) cleanly without any token-type masks."""
     pad_id = int(tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id)
@@ -1045,6 +1092,8 @@ def _fit_null_ridge_lora_module(
     w.lora_B.data.copy_(B_fit)
     w.active = True
     del X_stu, X_cal, c_mat, c_norm, X_w, Theta_w, U, S, Vh
+    if hidden_size >= 2048:
+        torch.cuda.empty_cache()
 
 
 @torch.no_grad()

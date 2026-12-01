@@ -99,18 +99,26 @@ Recorded in `milestone2_sft_summary.json` and `experiments_universal.jsonl`:
 - `CachedRef_O1_ResSkip_DPO`: implicit win `0.944`, overhead **266 MB** (15.2× less), wall `5.81s`, `KL=0.0016`, `retention=0.964`.
 - `ZeroBackprop_Contrastive_Pref_Ridge`: implicit win `0.833`, overhead **278 MB**, wall `3.62s`, `KL=0.000085`, `retention=0.982`.
 - `SFT→O1_DPO` stack (2 seeds, 3 domains): preference margins improve, but held-out domain metrics do not (`code_pass1=0`, `pop para=0`, `bio logic=0.11–0.22`); `retention=0.80–0.96`. DPO cannot repair a weak SFT base.
+- **9B, seed 42** (`code_api` + `bio_logic`): `Standard_FullBackprop_DPO` **OOM at 14.6 GB even with gradient checkpointing** (`ovh=4.1 GB`); `CachedRef_O1_ResSkip_DPO` fits in **1010 MB overhead**, implicit win `0.833`, mean implicit margin `+22.07`, `real_anchors=0.96`, `KL=0.0089`, `retention=1.0`. This is the strongest positive M3 result: O(1) DPO succeeds where the full-backprop baseline cannot fit.
 
 #### M4 O(1) verifiable RL (360M)
-- `code_api`: **0/36** verified rollouts → zero-variance; both GRPO and 0-backprop advantage-ridge skip (`kept_trajectories=0`), output identical to SFT.
-- `bio_logic`: `1/36` successes (seed 42) and `5/36` (seed 1337); both update rules run, but held-out metrics stay flat (`direct=0–0.083`, `logic_1turn=0`).
-- **Finding**: verifiable RL is reward-sparse below a competence threshold; O(1)/0-backprop RL is memory-safe but cannot create code competence ex nihilo.
+- `code_api`: **0–2/36** verified rollouts → mostly zero-variance; GRPO/0-backprop advantage-ridge update only when non-trivial groups exist, but `code_pass1` stays `0.0`.
+- `bio_logic`: `1/36` successes (seed 42) and `5/36` (seed 1337); both update rules run (`kept_trajectories=6/18`), but held-out metrics stay flat (`direct=0–0.083`, `logic_1turn=0`).
+- `pop_culture` seed 1337: **0/36** → both rules skip (`kept_trajectories=0`), output identical to SFT.
+- **Finding**: verifiable RL is reward-sparse below a competence threshold; O(1)/0-backprop RL is memory-safe but cannot create code competence ex nihilo. This is an honest negative result, not a benchmark-tuning failure.
+
+#### Final frozen concealed Domain 4 (360M, run after all small M2–M4 methods were frozen)
+- `Base`: `d4_qa=0.0`, `d4_code_pass1=0.0`, `unseen_real_facts=0.80`, `unseen_real_code=0.60`.
+- `InContext_Oracle`: `d4_qa=0.50`, `d4_code_pass1=0.0`, `unseen_real_facts=0.60`, `unseen_real_code=0.80`.
+- `O1_SFT`: `d4_qa=0.0`, `d4_code_pass1=0.0`, `unseen_real_facts=0.70`, `unseen_real_code=0.40`; `retention=0.893`, `KL=0.0145`.
+- **Finding**: the frozen O1 SFT pipeline does **not** transfer to the concealed domain at 360M; the oracle shows headroom, so this is an extraction/generalization failure rather than a benchmark artifact. Large-scale final verification is pending.
 
 #### Anti-cheat audit (checkpoint)
 - Loss terms: SFT **4** (task CE, calibration KL, negative KL, Frobenius); DPO **4** (DPO, NLL, calibration KL, reg); RL **4** (advantage PG, cached-ref KL, calibration KL, reg), 0-backprop rule **1**.
 - No hand-curated anchors: calibration only from the disjoint `smol-smoltalk` split; `real_anchors` never inspected during synthesis.
 - Zero regex document parsing: documents are ingested via model self-extraction + raw chunk distillation. Regex is used only to parse the model's own `Q:/A:` output and to match answers.
 - Executable code sandbox: isolated 2s subprocess with real `assert` unit tests.
-- Concealed domain 4 untouched; final frozen verification deferred.
+- Concealed domain 4: untouched during all tuning; the 360M final run was executed only after small-scale M2–M4 were frozen. 9B final is deferred until its M3/M4 chain completes.
 
 #### Code fixes in this checkpoint
 - `LowRankNullLoRA.weight/bias` properties: stacked SFT+RL LoRA managers no longer crash when a domain has non-zero rollouts (this bug aborted the first 360M bio-RL pass).
@@ -118,7 +126,7 @@ Recorded in `milestone2_sft_summary.json` and `experiments_universal.jsonl`:
 - Iter 7 `long_raw_windows` option with a versioned SFT cache (`*_lrN.pt`) — tested and discarded.
 
 #### Next
-1. Finish 9B M2 `bio_logic`, then 9B M3/M4 `code_api` (+`bio_logic` if quota allows).
-2. Run frozen concealed Domain 4 on both scales.
-3. Merge large-copy artifacts, promote `blocks_library/universal_o1_posttrain_blocks.py`, finalize docs.
+1. Finish 9B M3 stack (`code_api` + `bio_logic`); then 9B M4 `code_api` (zero-variance expected) and optionally `bio_logic` (non-zero reward) if quota allows.
+2. Run frozen concealed Domain 4 on 9B after its M4 chain, then merge large-copy artifacts.
+3. Promote `blocks_library/universal_o1_posttrain_blocks.py`, finalize docs, and push the final checkpoint.
 

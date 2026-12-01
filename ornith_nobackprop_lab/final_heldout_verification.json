@@ -1,0 +1,86 @@
+{
+  "small": {
+    "base": {
+      "d4_qa_acc": 0.0,
+      "d4_code_pass1": 0.0,
+      "unseen_real_facts_acc": 0.8,
+      "unseen_real_code_acc": 0.6
+    },
+    "oracle": {
+      "d4_qa_acc": 0.5,
+      "d4_code_pass1": 0.0,
+      "unseen_real_facts_acc": 0.6,
+      "unseen_real_code_acc": 0.8
+    },
+    "o1_sft": {
+      "d4": {
+        "d4_qa_acc": 0.0,
+        "d4_code_pass1": 0.0,
+        "unseen_real_facts_acc": 0.7,
+        "unseen_real_code_acc": 0.4
+      },
+      "ret": {
+        "real_anchors_acc": 0.56,
+        "real_fact_acc": 0.5333,
+        "real_code_acc": 0.6,
+        "general_qa_raw_acc": 0.8333,
+        "retention_acc": 0.8929,
+        "kl_div": 0.014457
+      },
+      "diag": {
+        "method": "Universal_O1_NullSpace_SFT",
+        "target_layers": [
+          23,
+          25,
+          27,
+          29,
+          31
+        ],
+        "loss_terms": 4,
+        "extraction": {
+          "n_qa_chunks": 24,
+          "n_task_chunks": 6,
+          "n_qa_extracted": 12,
+          "n_qa_paraphrased": 4,
+          "n_tasks_extracted": 0,
+          "n_raw_cont": 14,
+          "total_train_items": 30
+        },
+        "layer_logs": [
+          {
+            "layer": 23,
+            "ce": 2.7131,
+            "cal_kl": 0.0011,
+            "neg_kl": 0.00621
+          },
+          {
+            "layer": 25,
+            "ce": 1.9777,
+            "cal_kl": 0.00258,
+            "neg_kl": 0.00846
+          },
+          {
+            "layer": 27,
+            "ce": 1.8154,
+            "cal_kl": 0.00257,
+            "neg_kl": 0.00768
+          },
+          {
+            "layer": 29,
+            "ce": 1.204,
+            "cal_kl": 0.00247,
+            "neg_kl": 0.0077
+          },
+          {
+            "layer": 31,
+            "ce": 0.5151,
+            "cal_kl": 0.00261,
+            "neg_kl": 0.00744
+          }
+        ],
+        "elapsed_sec": 55.9
+      },
+      "ovh_mb": 275.1
+    }
+  }
+}

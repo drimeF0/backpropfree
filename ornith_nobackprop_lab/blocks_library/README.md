@@ -65,6 +65,43 @@ Architecture-unified `rank=16` single-layer isolated synthesis targeting both `H
 
 See `../experiments_transfer.jsonl`, `../lab_notebook_transfer.md`, and `../NEXT_SESSION_HANDOFF.md` for full cross-scale telemetry.
 
+### `universal_o1_posttrain_blocks.py` — Universal O(1) SFT → DPO → RL stack (Agent #3, status: `mixed`)
+
+Thin wrappers around the frozen `universal_sft.py`, `o1_dpo.py`, and `o1_verifiable_rl.py`
+implementations, with the Milestone-1 cartography target layers pinned per scale.  All blocks
+stay at or below 4 loss terms, use zero hand-curated anchors and zero regex document parsing,
+and run under `NoBackpropGuard`.
+
+| Block | Scale | Regime | Loss terms | Key result | Ovh MB | KL / Retention | Status |
+| :--- | :--- | :--- | :---: | :--- | ---: | :--- | :--- |
+| `universal_o1_sft` | 360M | single-layer | 4 | code pass@1 `0.00`, bio direct `0.00-0.08` | 402 | `0.026` / `0.875` | negative on code |
+| `universal_o1_sft` | 9B | single-layer | 4 | bio direct `0.50`, pop para `0.50`, code pass@1 `0.00` | 1286 | `0.016` / `1.000` | injection works, code gate unmet |
+| `universal_zero_backprop_sft` | 360M | `no_grad` | 1 | no measurable task gain | 292 | `0.006` / `0.982` | negative control |
+| `universal_o1_dpo` | 360M | single-layer | 4 | implicit win `0.944` | 266 | `0.0016` / `0.964` | **promote** |
+| `universal_o1_dpo` | 9B | single-layer | 4 | implicit win `0.833`, full-backprop OOM | 1010 | `0.0089` / `1.000` | **promote (strongest)** |
+| `universal_zero_backprop_dpo` | 360M | `no_grad` | 2 | implicit win `0.833` | 278 | `0.000085` / `0.982` | **promote** |
+| `universal_o1_grpo` | 360M | single-layer | 4 | best reward `0.139` (bio), code flat | 290 | `0.032` / `0.893` | reward-sparse |
+| `universal_zero_backprop_rl` | 360M | `no_grad` | 1 | same skip/update pattern as GRPO | 292 | `0.032` / `0.893` | reward-sparse |
+
+Minimal usage:
+
+```python
+from blocks_library.universal_o1_posttrain_blocks import (
+    universal_o1_sft, universal_o1_dpo, universal_o1_grpo,
+)
+
+mgr_sft, diag_sft = universal_o1_sft(model, tok, spec, doc_text, cal_texts, "cuda")
+mgr_dpo, diag_dpo = universal_o1_dpo(model, tok, spec, pref_pairs, cal_texts, "cuda",
+                                      existing_mgr=mgr_sft)
+mgr_rl, diag_rl = universal_o1_grpo(model, tok, spec, rl_tasks, cal_texts, "cuda",
+                                     existing_mgr=mgr_dpo, seed=42)
+```
+
+The frozen held-out Domain-4 verification is negative at 360M (`d4_qa=0.0`,
+`d4_code_pass1=0.0`); see `../final_heldout_verification.json` and
+`../lab_notebook_universal.md`.  These blocks are promoted for their **memory/backprop
+properties and DPO win-rates**, not as a claim that the code gate was met.
+
 ## Minimal Usage
 
 ```python

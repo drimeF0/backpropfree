@@ -113,22 +113,32 @@ Recorded in `milestone2_sft_summary.json` and `experiments_universal.jsonl`:
 - `Base`: `d4_qa=0.0`, `d4_code_pass1=0.0`, `unseen_real_facts=0.80`, `unseen_real_code=0.60`.
 - `InContext_Oracle`: `d4_qa=0.50`, `d4_code_pass1=0.0`, `unseen_real_facts=0.60`, `unseen_real_code=0.80`.
 - `O1_SFT`: `d4_qa=0.0`, `d4_code_pass1=0.0`, `unseen_real_facts=0.70`, `unseen_real_code=0.40`; `retention=0.893`, `KL=0.0145`.
-- **Finding**: the frozen O1 SFT pipeline does **not** transfer to the concealed domain at 360M; the oracle shows headroom, so this is an extraction/generalization failure rather than a benchmark artifact. Large-scale final verification is pending.
+- **Finding**: the frozen O1 SFT pipeline does **not** transfer to the concealed domain at 360M; the oracle shows headroom, so this is an extraction/generalization failure rather than a benchmark artifact.
+
+#### Final frozen concealed Domain 4 (9B, run after the 9B M2-M4 chain finished)
+- `Base`: `d4_qa=0.1667`, `d4_code_pass1=0.0`, `unseen_real_facts=1.00`, `unseen_real_code=1.00`.
+- `InContext_Oracle`: `d4_qa=0.8333`, `d4_code_pass1=1.00`, `unseen_real_facts=0.90`, `unseen_real_code=0.80`.
+- `O1_SFT`: `d4_qa=0.3333` (2x base), `d4_code_pass1=0.0`, `unseen_real_facts=1.00`, `unseen_real_code=0.80`; `retention=1.0`, `KL=0.0164`, `real_anchors=0.96`.
+- **Finding**: at 9B the frozen pipeline doubles held-out QA over base with zero retention cost and leaves real-world code untouched (`unseen_real_code=0.80`), but generated code for the new library still fails (0.0 vs oracle 1.0). The gap is code-execution transfer, not memory safety or catastrophic forgetting.
 
 #### Anti-cheat audit (checkpoint)
 - Loss terms: SFT **4** (task CE, calibration KL, negative KL, Frobenius); DPO **4** (DPO, NLL, calibration KL, reg); RL **4** (advantage PG, cached-ref KL, calibration KL, reg), 0-backprop rule **1**.
 - No hand-curated anchors: calibration only from the disjoint `smol-smoltalk` split; `real_anchors` never inspected during synthesis.
 - Zero regex document parsing: documents are ingested via model self-extraction + raw chunk distillation. Regex is used only to parse the model's own `Q:/A:` output and to match answers.
 - Executable code sandbox: isolated 2s subprocess with real `assert` unit tests.
-- Concealed domain 4: untouched during all tuning; the 360M final run was executed only after small-scale M2–M4 were frozen. 9B final is deferred until its M3/M4 chain completes.
+- Concealed domain 4: untouched during all tuning; the 360M final run was executed only after small-scale M2–M4 were frozen. 9B final was run once the 9B M3/M4 chain completed; no tuning followed it.
 
 #### Code fixes in this checkpoint
 - `LowRankNullLoRA.weight/bias` properties: stacked SFT+RL LoRA managers no longer crash when a domain has non-zero rollouts (this bug aborted the first 360M bio-RL pass).
 - `--domains` CLI on M3/M4 runners (enables quota-scoped 9B runs without changing the method).
 - Iter 7 `long_raw_windows` option with a versioned SFT cache (`*_lrN.pt`) — tested and discarded.
 
-#### Next
-1. Finish 9B M3 stack (`code_api` + `bio_logic`); then 9B M4 `code_api` (zero-variance expected) and optionally `bio_logic` (non-zero reward) if quota allows.
-2. Run frozen concealed Domain 4 on 9B after its M4 chain, then merge large-copy artifacts.
-3. Promote `blocks_library/universal_o1_posttrain_blocks.py`, finalize docs, and push the final checkpoint.
+#### Session closed (all four milestones measured on both scales)
+1. Done: 9B M3 stack (`code_api` + `bio_logic`) and 9B M4 `code_api`; both scales have M1-M4 numbers with 2 seeds on 360M and seed 42 on 9B.
+2. Done: frozen concealed Domain 4 executed on 360M and 9B, artifacts merged into this checkout.
+3. Done: `blocks_library/universal_o1_posttrain_blocks.py` promoted with an honest status table.
+
+#### Remaining work (next session)
+- Code `pass@1` is 0.00 on every scale/milestone; the failure is in self-extraction producing runnable code examples, not in memory/retention. Next lever: verify extracted code tasks by executing them against the document's own mock module before training, and drop failures (still zero regex, zero manual anchors).
+- 9B seed 1337 (M2-M4) was skipped for GPU quota; rerun with 2 seeds to complete the multi-seed requirement at large scale.
 

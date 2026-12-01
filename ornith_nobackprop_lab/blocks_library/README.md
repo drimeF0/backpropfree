@@ -97,9 +97,7 @@ mgr_rl, diag_rl = universal_o1_grpo(model, tok, spec, rl_tasks, cal_texts, "cuda
                                      existing_mgr=mgr_dpo, seed=42)
 ```
 
-The frozen held-out Domain-4 verification is negative at 360M (`d4_qa=0.0`,
-`d4_code_pass1=0.0`); see `../final_heldout_verification.json` and
-`../lab_notebook_universal.md`.  These blocks are promoted for their **memory/backprop
+The frozen held-out Domain-4 verification: at 360M `d4_qa=0.0` / `d4_code_pass1=0.0` (negative); at 9B `d4_qa=0.1667 -> 0.3333` over base with `retention=1.0`, `KL=0.0164`, but `d4_code_pass1=0.0` (oracle `1.0`). See `../final_heldout_verification.json` and `../lab_notebook_universal.md`.  These blocks are promoted for their **memory/backprop
 properties and DPO win-rates**, not as a claim that the code gate was met.
 
 ## Minimal Usage

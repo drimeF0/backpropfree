@@ -125,6 +125,16 @@ class LowRankNullLoRA(nn.Module):
         self.precond_V: Optional[torch.Tensor] = None  # (d_in, k) fp16 on device
         self.precond_c: Optional[torch.Tensor] = None  # (k,) fp32 on device
 
+    @property
+    def weight(self) -> torch.Tensor:
+        """Expose the underlying linear weight so stacked LoRA managers can wrap this adapter."""
+        return self.base.weight
+
+    @property
+    def bias(self):
+        """Expose the underlying linear bias (or None) for stacked adapters."""
+        return getattr(self.base, "bias", None)
+
     def set_precond_and_init(self, v_proj: Optional[torch.Tensor], c_damp: Optional[torch.Tensor], seed_val: int) -> None:
         dev = self.lora_A.device
         gen = torch.Generator(device=dev).manual_seed(seed_val)

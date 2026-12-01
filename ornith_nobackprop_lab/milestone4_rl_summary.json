@@ -1,0 +1,297 @@
+{
+  "small": {
+    "sft_layers": [
+      23,
+      25,
+      27,
+      29,
+      31
+    ],
+    "rl_layers": [
+      27,
+      29,
+      30,
+      31
+    ],
+    "seeds": {
+      "42": {
+        "bio_logic": {
+          "sft_baseline": {
+            "domain": {
+              "domain": "bio_logic",
+              "seed": 42,
+              "direct_acc": 0.0,
+              "para_acc": 0.125,
+              "logic_1turn_acc": 0.0,
+              "refusal_rate": 0.0,
+              "sibling_bleed": 0.0
+            },
+            "retention": {
+              "real_anchors_acc": 0.56,
+              "real_fact_acc": 0.5333,
+              "real_code_acc": 0.6,
+              "general_qa_raw_acc": 0.85,
+              "retention_acc": 0.9107,
+              "kl_div": 0.027632
+            }
+          },
+          "o1_detached_grpo": {
+            "domain": {
+              "domain": "bio_logic",
+              "seed": 42,
+              "direct_acc": 0.0,
+              "para_acc": 0.125,
+              "logic_1turn_acc": 0.0,
+              "refusal_rate": 0.0278,
+              "sibling_bleed": 0.0
+            },
+            "retention": {
+              "real_anchors_acc": 0.56,
+              "real_fact_acc": 0.5333,
+              "real_code_acc": 0.6,
+              "general_qa_raw_acc": 0.85,
+              "retention_acc": 0.9107,
+              "kl_div": 0.0278
+            },
+            "diag": {
+              "method": "O1_Detached_GRPO",
+              "target_layers": [
+                27,
+                29,
+                30,
+                31
+              ],
+              "loss_terms": 4,
+              "rollout_stats": {
+                "n_tasks": 6,
+                "group_size": 6,
+                "mean_rollout_reward": 0.0278,
+                "non_trivial_groups": 1,
+                "kept_trajectories": 6
+              },
+              "layer_logs": [
+                {
+                  "layer": 27,
+                  "grpo_loss": 0.07036,
+                  "cal_kl": 5e-05
+                },
+                {
+                  "layer": 29,
+                  "grpo_loss": 0.06703,
+                  "cal_kl": 5e-05
+                },
+                {
+                  "layer": 30,
+                  "grpo_loss": 0.06569,
+                  "cal_kl": 5e-05
+                },
+                {
+                  "layer": 31,
+                  "grpo_loss": 0.06452,
+                  "cal_kl": 5e-05
+                }
+              ],
+              "elapsed_sec": 2.11
+            },
+            "ovh_mb": 193.78
+          },
+          "zero_backprop_adv_ridge": {
+            "domain": {
+              "domain": "bio_logic",
+              "seed": 42,
+              "direct_acc": 0.0,
+              "para_acc": 0.125,
+              "logic_1turn_acc": 0.0,
+              "refusal_rate": 0.0,
+              "sibling_bleed": 0.0
+            },
+            "retention": {
+              "real_anchors_acc": 0.64,
+              "real_fact_acc": 0.6,
+              "real_code_acc": 0.7,
+              "general_qa_raw_acc": 0.8333,
+              "retention_acc": 0.8929,
+              "kl_div": 0.031942
+            },
+            "diag": {
+              "method": "ZeroBackprop_AdvWeighted_NullRidge_RL",
+              "target_layers": [
+                27,
+                29,
+                30,
+                31
+              ],
+              "loss_terms": 1,
+              "rollout_stats": {
+                "n_tasks": 6,
+                "group_size": 6,
+                "mean_rollout_reward": 0.0278,
+                "non_trivial_groups": 1,
+                "kept_trajectories": 6
+              },
+              "layer_logs": [
+                {
+                  "layer": 27,
+                  "dh_rms": 34.0264
+                },
+                {
+                  "layer": 29,
+                  "dh_rms": 34.0263
+                },
+                {
+                  "layer": 30,
+                  "dh_rms": 33.5228
+                },
+                {
+                  "layer": 31,
+                  "dh_rms": 33.5284
+                }
+              ],
+              "elapsed_sec": 4.15
+            },
+            "ovh_mb": 257.65
+          }
+        }
+      },
+      "1337": {
+        "bio_logic": {
+          "sft_baseline": {
+            "domain": {
+              "domain": "bio_logic",
+              "seed": 1337,
+              "direct_acc": 0.0833,
+              "para_acc": 0.0417,
+              "logic_1turn_acc": 0.0,
+              "refusal_rate": 0.0,
+              "sibling_bleed": 0.0
+            },
+            "retention": {
+              "real_anchors_acc": 0.52,
+              "real_fact_acc": 0.4667,
+              "real_code_acc": 0.6,
+              "general_qa_raw_acc": 0.8833,
+              "retention_acc": 0.9465,
+              "kl_div": 0.015203
+            }
+          },
+          "o1_detached_grpo": {
+            "domain": {
+              "domain": "bio_logic",
+              "seed": 1337,
+              "direct_acc": 0.0833,
+              "para_acc": 0.0417,
+              "logic_1turn_acc": 0.0,
+              "refusal_rate": 0.0,
+              "sibling_bleed": 0.0
+            },
+            "retention": {
+              "real_anchors_acc": 0.56,
+              "real_fact_acc": 0.5333,
+              "real_code_acc": 0.6,
+              "general_qa_raw_acc": 0.8667,
+              "retention_acc": 0.9286,
+              "kl_div": 0.015381
+            },
+            "diag": {
+              "method": "O1_Detached_GRPO",
+              "target_layers": [
+                27,
+                29,
+                30,
+                31
+              ],
+              "loss_terms": 4,
+              "rollout_stats": {
+                "n_tasks": 6,
+                "group_size": 6,
+                "mean_rollout_reward": 0.1389,
+                "non_trivial_groups": 3,
+                "kept_trajectories": 18
+              },
+              "layer_logs": [
+                {
+                  "layer": 27,
+                  "grpo_loss": -0.0118,
+                  "cal_kl": 4e-05
+                },
+                {
+                  "layer": 29,
+                  "grpo_loss": -0.01935,
+                  "cal_kl": 4e-05
+                },
+                {
+                  "layer": 30,
+                  "grpo_loss": -0.02394,
+                  "cal_kl": 4e-05
+                },
+                {
+                  "layer": 31,
+                  "grpo_loss": -0.02752,
+                  "cal_kl": 4e-05
+                }
+              ],
+              "elapsed_sec": 2.61
+            },
+            "ovh_mb": 349.37
+          },
+          "zero_backprop_adv_ridge": {
+            "domain": {
+              "domain": "bio_logic",
+              "seed": 1337,
+              "direct_acc": 0.0833,
+              "para_acc": 0.0417,
+              "logic_1turn_acc": 0.0,
+              "refusal_rate": 0.0,
+              "sibling_bleed": 0.0
+            },
+            "retention": {
+              "real_anchors_acc": 0.44,
+              "real_fact_acc": 0.4667,
+              "real_code_acc": 0.4,
+              "general_qa_raw_acc": 0.8667,
+              "retention_acc": 0.9286,
+              "kl_div": 0.018337
+            },
+            "diag": {
+              "method": "ZeroBackprop_AdvWeighted_NullRidge_RL",
+              "target_layers": [
+                27,
+                29,
+                30,
+                31
+              ],
+              "loss_terms": 1,
+              "rollout_stats": {
+                "n_tasks": 6,
+                "group_size": 6,
+                "mean_rollout_reward": 0.1389,
+                "non_trivial_groups": 3,
+                "kept_trajectories": 18
+              },
+              "layer_logs": [
+                {
+                  "layer": 27,
+                  "dh_rms": 44.2724
+                },
+                {
+                  "layer": 29,
+                  "dh_rms": 44.2792
+                },
+                {
+                  "layer": 30,
+                  "dh_rms": 44.3753
+                },
+                {
+                  "layer": 31,
+                  "dh_rms": 44.3773
+                }
+              ],
+              "elapsed_sec": 3.99
+            },
+            "ovh_mb": 274.62
+          }
+        }
+      }
+    }
+  }
+}

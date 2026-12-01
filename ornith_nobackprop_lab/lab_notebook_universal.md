@@ -82,3 +82,43 @@ Recorded in `milestone2_sft_summary.json` and `experiments_universal.jsonl`:
 1. Complete M2 (`run_milestone2_sft.py --scale small` & `--scale large`) and verify `9B` `code_pass1 >= 0.50`.
 2. Run M3 DPO (`run_milestone3_dpo.py`) and M4 Verifiable RL (`run_milestone4_rl.py`) reusing `sft_ckpt_cache/`.
 3. Run frozen Concealed Held-Out Domain 4 (`run_final_verification.py --scale both`), populate `blocks_library/universal_o1_posttrain_blocks.py`, and finalize docs.
+
+---
+
+### Intermediate Checkpoint 2 — 2026-12-01 12:10 UTC (M2–M4, quota-scoped)
+
+#### M2 universal O(1) SFT (≤4 loss terms, model self-extraction, zero anchors/regex)
+- **360M, Iter 5 cartography-targeted** `[23,25,27,29,31]`, seeds `[42,1337]`: `code_pass1=0.00` (`api_qa=0.125–0.25`), `pop para=0.00` (`sibling_bleed=0.125–0.375`), `bio direct=0.00–0.083`, `KL=0.015–0.029`, `retention=0.839–0.947`.
+- **360M, Iter 6 0-backprop ridge**: `KL=0.005–0.007`, `retention=0.982–1.0`, but **zero task gains** — perfectly safe, no measurable injection.
+- **360M, Iter 7 long raw chunks** (64→128-token continuation windows): train CE stalled at `1.54` (vs `0.27` for QA-only), `code_pass1=0.00` → **DISCARD** (kept as a negative control).
+- **9B, Iter 5** `[19,23,27,31]`, seed 42: `code api_qa=0.25 / pass@1=0.00`; `pop para=0.50 / multihop=0.00 / real_pop=0.10 / sibling_bleed=0.75`; `bio direct=0.50 / para=0.458 / logic_1turn=0.222 / sibling_bleed=0.80`; `real_anchors=0.80–0.96`, `KL=0.016–0.029`, `retention=0.967–1.0`.
+- **Diagnosis**: 9B SFT does inject lore into weights (`para=0.5`, `bio direct=0.5`) with excellent retention, but code execution/multi-hop do not transfer and sibling bleed remains high. 360M self-extraction is templated/noisy (train CE→0.27, held-out 0%), so the adapter overfits question forms and damages real-pop anchors. The mission's `9B code_pass1 >= 0.50` gate is **not met**; M3/M4 on 9B are therefore reported as downstream negative-result evidence, not as a success claim.
+
+#### M3 O(1) DPO (360M, seed 42; full-backprop vs O(1) vs 0-backprop)
+- `Standard_FullBackprop_DPO`: implicit win `1.000`, overhead **4047 MB**, wall `11.95s`.
+- `CachedRef_O1_ResSkip_DPO`: implicit win `0.944`, overhead **266 MB** (15.2× less), wall `5.81s`, `KL=0.0016`, `retention=0.964`.
+- `ZeroBackprop_Contrastive_Pref_Ridge`: implicit win `0.833`, overhead **278 MB**, wall `3.62s`, `KL=0.000085`, `retention=0.982`.
+- `SFT→O1_DPO` stack (2 seeds, 3 domains): preference margins improve, but held-out domain metrics do not (`code_pass1=0`, `pop para=0`, `bio logic=0.11–0.22`); `retention=0.80–0.96`. DPO cannot repair a weak SFT base.
+
+#### M4 O(1) verifiable RL (360M)
+- `code_api`: **0/36** verified rollouts → zero-variance; both GRPO and 0-backprop advantage-ridge skip (`kept_trajectories=0`), output identical to SFT.
+- `bio_logic`: `1/36` successes (seed 42) and `5/36` (seed 1337); both update rules run, but held-out metrics stay flat (`direct=0–0.083`, `logic_1turn=0`).
+- **Finding**: verifiable RL is reward-sparse below a competence threshold; O(1)/0-backprop RL is memory-safe but cannot create code competence ex nihilo.
+
+#### Anti-cheat audit (checkpoint)
+- Loss terms: SFT **4** (task CE, calibration KL, negative KL, Frobenius); DPO **4** (DPO, NLL, calibration KL, reg); RL **4** (advantage PG, cached-ref KL, calibration KL, reg), 0-backprop rule **1**.
+- No hand-curated anchors: calibration only from the disjoint `smol-smoltalk` split; `real_anchors` never inspected during synthesis.
+- Zero regex document parsing: documents are ingested via model self-extraction + raw chunk distillation. Regex is used only to parse the model's own `Q:/A:` output and to match answers.
+- Executable code sandbox: isolated 2s subprocess with real `assert` unit tests.
+- Concealed domain 4 untouched; final frozen verification deferred.
+
+#### Code fixes in this checkpoint
+- `LowRankNullLoRA.weight/bias` properties: stacked SFT+RL LoRA managers no longer crash when a domain has non-zero rollouts (this bug aborted the first 360M bio-RL pass).
+- `--domains` CLI on M3/M4 runners (enables quota-scoped 9B runs without changing the method).
+- Iter 7 `long_raw_windows` option with a versioned SFT cache (`*_lrN.pt`) — tested and discarded.
+
+#### Next
+1. Finish 9B M2 `bio_logic`, then 9B M3/M4 `code_api` (+`bio_logic` if quota allows).
+2. Run frozen concealed Domain 4 on both scales.
+3. Merge large-copy artifacts, promote `blocks_library/universal_o1_posttrain_blocks.py`, finalize docs.
+

@@ -52,6 +52,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scale", choices=("small", "large", "both"), default="both")
     parser.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
+    parser.add_argument("--domains", nargs="+", choices=DOMAINS, default=list(DOMAINS))
     args = parser.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -71,7 +72,7 @@ def main() -> None:
         # Build combined preference train & held-out eval suite across all 3 domains (seed 42)
         all_pref_train: List[Dict[str, str]] = []
         all_pref_eval: List[Dict[str, str]] = []
-        for dom in DOMAINS:
+        for dom in args.domains:
             b = get_domain_batch(dom, 42)
             all_pref_train.extend(b["pref_train"])
             all_pref_eval.extend(b["pref_eval"])
@@ -158,7 +159,7 @@ def main() -> None:
         stack_res: Dict[str, object] = {}
         for seed in args.seeds:
             stack_res[str(seed)] = {}
-            for dom in DOMAINS:
+            for dom in args.domains:
                 cleanup_cuda()
                 batch = get_domain_batch(dom, seed)
                 with NoBackpropGuard(model, regime="single_layer_isolated", static_vram_mb=spec.static_vram_mb) as g_sft:

@@ -260,6 +260,35 @@ def _evenly_stride(seq: List, cap: int) -> List:
     return [seq[(i * len(seq)) // cap] for i in range(cap)]
 
 
+def _build_long_raw_continuation_pairs(
+    doc_text: str,
+    tokenizer,
+    n_windows: int = 16,
+    ctx_tokens: int = 64,
+    tgt_tokens: int = 128,
+) -> List[Dict[str, str]]:
+    """Domain-agnostic long-context raw chunk distillation: evenly spaced (ctx -> continuation) windows."""
+    toks = tokenizer.encode(doc_text, add_special_tokens=False)
+    n = len(toks)
+    span = ctx_tokens + tgt_tokens
+    if n < span or n_windows <= 0:
+        return []
+    stride = max(1, (n - span) // max(n_windows - 1, 1)) if n_windows > 1 else 0
+    out: List[Dict[str, str]] = []
+    for i in range(n_windows):
+        start = min(i * stride, n - span)
+        pref = tokenizer.decode(toks[start : start + ctx_tokens], skip_special_tokens=True).strip()
+        suff = tokenizer.decode(toks[start + ctx_tokens : start + span], skip_special_tokens=True).strip()
+        if len(pref) >= 24 and len(suff) >= 24:
+            out.append({
+                "sys": "You are a precise technical and factual assistant. Continue the excerpt accurately.",
+                "user": f"Continue the following passage accurately:\n{pref}",
+                "target": suff,
+                "mode": "raw_cont",
+            })
+    return out
+
+
 def _build_raw_continuation_pairs(doc_text: str, tokenizer, max_pairs: int = 12) -> List[Dict[str, str]]:
     """Domain-agnostic sliding text continuation pairs evenly distributed across all document paragraphs."""
     paras = [p.strip() for p in doc_text.split("\n\n") if len(p.strip()) >= 80]
@@ -704,12 +733,13 @@ def compute_skip_residual(
 # 3. Universal O(1)-Depth Detached Null-Space SFT (<= 4 Loss Terms)
 # ---------------------------------------------------------------------------
 
-def _sft_ckpt_path(spec: ModelSpec, doc_text: str, target_layers: List[int]) -> Path:
+def _sft_ckpt_path(spec: ModelSpec, doc_text: str, target_layers: List[int], tag: str = "") -> Path:
     doc_h = hashlib.sha256(doc_text.encode("utf-8")).hexdigest()[:12]
     l_tag = "_".join(str(x) for x in sorted(target_layers))
+    suffix = f"_{tag}" if tag else ""
     ckpt_dir = LAB_DIR / "sft_ckpt_cache"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
-    return ckpt_dir / f"{spec.scale}_{doc_h}_{l_tag}.pt"
+    return ckpt_dir / f"{spec.scale}_{doc_h}_{l_tag}{suffix}.pt"
 
 
 def synthesize_universal_o1_sft(
@@ -732,6 +762,7 @@ def synthesize_universal_o1_sft(
     lambda_reg: float = 0.0025,
     use_sft_cache: bool = False,
     save_sft_cache: bool = False,
+    long_raw_windows: int = 0,
 ) -> Tuple[UnifiedTransferManager, Dict[str, object]]:
     """Universal 1-Layer Detached Null-Space SFT with <= 4 loss terms & zero benchmark hacks."""
     t0 = time.perf_counter()
@@ -739,7 +770,8 @@ def synthesize_universal_o1_sft(
     n_layers = len(layers)
     target_layers = sorted(set(int(l) for l in target_layers))
 
-    ckpt_file = _sft_ckpt_path(spec, doc_text, target_layers)
+    ckpt_tag = f"lr{long_raw_windows}" if long_raw_windows else ""
+    ckpt_file = _sft_ckpt_path(spec, doc_text, target_layers, tag=ckpt_tag)
     if use_sft_cache and ckpt_file.exists():
         mgr = UnifiedTransferManager(model, target_layers=target_layers, r=r, lora_alpha=lora_alpha)
         payload = torch.load(ckpt_file, map_location=device)
@@ -776,6 +808,13 @@ def synthesize_universal_o1_sft(
             refine_in_context=refine_in_context,
             include_raw_continuations=include_raw_continuations,
         )
+        if long_raw_windows > 0:
+            train_items = [it for it in train_items if it.get("mode") != "raw_cont"]
+            long_pairs = _build_long_raw_continuation_pairs(doc_text, tokenizer, n_windows=long_raw_windows)
+            train_items.extend(long_pairs)
+            ext_stats = dict(ext_stats)
+            ext_stats["n_raw_cont_long"] = len(long_pairs)
+            ext_stats["total_train_items"] = len(train_items)
         stu_ids, stu_mask, stu_pos, tgt_tok_ids = _tokenize_sft_items(tokenizer, train_items, device)
 
         # Generic calibration & negative continuation prompts strictly from smol-smoltalk train split

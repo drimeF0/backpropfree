@@ -50,6 +50,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scale", choices=("small", "large", "both"), default="both")
     parser.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
+    parser.add_argument("--domains", nargs="+", choices=DOMAINS, default=list(DOMAINS))
     args = parser.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -70,7 +71,7 @@ def main() -> None:
 
         for seed in args.seeds:
             sc_out["seeds"][str(seed)] = {}
-            for dom in DOMAINS:
+            for dom in args.domains:
                 cleanup_cuda()
                 batch = get_domain_batch(dom, seed)
                 mock_name = batch.get("mock_module_name")

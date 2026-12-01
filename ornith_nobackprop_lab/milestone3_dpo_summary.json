@@ -1,0 +1,830 @@
+{
+  "small": {
+    "dpo_layers": [
+      14,
+      16,
+      18,
+      21
+    ],
+    "base_pref_eval": {
+      "dpo_win_rate": 0.3889,
+      "dpo_implicit_win_rate": 0.0,
+      "dpo_mean_margin": -18.7608,
+      "dpo_implicit_margin": 0.0
+    },
+    "iter_9_fullbackprop_dpo": {
+      "ckpt_False": {
+        "oom": false,
+        "use_grad_ckpt": false,
+        "batch_size": 8,
+        "peak_vram_mb": 4736.98,
+        "overhead_mb": 4046.85,
+        "wall_time_sec": 11.95,
+        "pref_eval": {
+          "dpo_win_rate": 0.3889,
+          "dpo_implicit_win_rate": 1.0,
+          "dpo_mean_margin": -8.8195,
+          "dpo_implicit_margin": 9.9413
+        },
+        "shared_retention": {
+          "real_anchors_acc": 0.68,
+          "real_fact_acc": 0.7333,
+          "real_code_acc": 0.6,
+          "general_qa_raw_acc": 0.8667,
+          "retention_acc": 0.9286,
+          "kl_div": 0.005472
+        }
+      }
+    },
+    "iter_10_o1_resskip_dpo": {
+      "pref_eval": {
+        "dpo_win_rate": 0.3889,
+        "dpo_implicit_win_rate": 0.9444,
+        "dpo_mean_margin": -11.7026,
+        "dpo_implicit_margin": 7.0581
+      },
+      "shared_retention": {
+        "real_anchors_acc": 0.64,
+        "real_fact_acc": 0.6667,
+        "real_code_acc": 0.6,
+        "general_qa_raw_acc": 0.9,
+        "retention_acc": 0.9643,
+        "kl_div": 0.001575
+      },
+      "synthesis": {
+        "method": "CachedRef_O1_ResSkip_DPO",
+        "target_layers": [
+          14,
+          16,
+          18,
+          21
+        ],
+        "loss_terms": 4,
+        "layer_logs": [
+          {
+            "layer": 14,
+            "dpo_loss": 0.5066,
+            "cal_kl": 0.0001
+          },
+          {
+            "layer": 16,
+            "dpo_loss": 0.4364,
+            "cal_kl": 0.00022
+          },
+          {
+            "layer": 18,
+            "dpo_loss": 0.353,
+            "cal_kl": 0.00037
+          },
+          {
+            "layer": 21,
+            "dpo_loss": 0.2211,
+            "cal_kl": 0.00047
+          }
+        ],
+        "elapsed_sec": 5.81
+      },
+      "overhead_mb": 266.16,
+      "wall_time_sec": 5.81
+    },
+    "iter_11_0backprop_contrastive_dpo": {
+      "pref_eval": {
+        "dpo_win_rate": 0.3889,
+        "dpo_implicit_win_rate": 0.8333,
+        "dpo_mean_margin": -18.5251,
+        "dpo_implicit_margin": 0.2357
+      },
+      "shared_retention": {
+        "real_anchors_acc": 0.56,
+        "real_fact_acc": 0.5333,
+        "real_code_acc": 0.6,
+        "general_qa_raw_acc": 0.9167,
+        "retention_acc": 0.9822,
+        "kl_div": 8.5e-05
+      },
+      "synthesis": {
+        "method": "ZeroBackprop_Contrastive_Pref_Ridge",
+        "target_layers": [
+          14,
+          16,
+          18,
+          21
+        ],
+        "loss_terms": 1,
+        "layer_logs": [
+          {
+            "layer": 14,
+            "delta_h_norm": 122.7438
+          },
+          {
+            "layer": 16,
+            "delta_h_norm": 122.9598
+          },
+          {
+            "layer": 18,
+            "delta_h_norm": 123.2065
+          },
+          {
+            "layer": 21,
+            "delta_h_norm": 123.497
+          }
+        ],
+        "elapsed_sec": 3.62
+      },
+      "overhead_mb": 277.9,
+      "wall_time_sec": 3.62
+    },
+    "iter_12_sft_plus_o1_dpo": {
+      "42": {
+        "code_api": {
+          "domain_eval": {
+            "domain": "code_api",
+            "seed": 42,
+            "api_qa_acc": 0.125,
+            "code_pass1": 0.0,
+            "neg_ctrl_pass1": 0.3333,
+            "refusal_rate": 0.0,
+            "code_errors": [
+              "runtime",
+              "runtime",
+              "runtime",
+              "syntax",
+              "runtime",
+              "runtime"
+            ]
+          },
+          "pref_eval": {
+            "dpo_win_rate": 0.3333,
+            "dpo_implicit_win_rate": 0.5,
+            "dpo_mean_margin": -30.4128,
+            "dpo_implicit_margin": -2.715
+          },
+          "shared_retention": {
+            "real_anchors_acc": 0.44,
+            "real_fact_acc": 0.5333,
+            "real_code_acc": 0.3,
+            "general_qa_raw_acc": 0.85,
+            "retention_acc": 0.9107,
+            "kl_div": 0.025686
+          },
+          "sft_diag": {
+            "method": "Universal_O1_NullSpace_SFT",
+            "target_layers": [
+              23,
+              25,
+              27,
+              29,
+              31
+            ],
+            "loss_terms": 4,
+            "extraction": {
+              "n_qa_chunks": 27,
+              "n_task_chunks": 8,
+              "n_qa_extracted": 14,
+              "n_qa_paraphrased": 7,
+              "n_tasks_extracted": 2,
+              "n_raw_cont": 14,
+              "total_train_items": 37
+            },
+            "layer_logs": [
+              {
+                "layer": 23,
+                "ce": 1.9393,
+                "cal_kl": 0.00079,
+                "neg_kl": 0.00547
+              },
+              {
+                "layer": 25,
+                "ce": 1.4463,
+                "cal_kl": 0.00142,
+                "neg_kl": 0.00722
+              },
+              {
+                "layer": 27,
+                "ce": 1.0274,
+                "cal_kl": 0.00154,
+                "neg_kl": 0.00727
+              },
+              {
+                "layer": 29,
+                "ce": 0.6376,
+                "cal_kl": 0.00159,
+                "neg_kl": 0.00749
+              },
+              {
+                "layer": 31,
+                "ce": 0.2724,
+                "cal_kl": 0.00168,
+                "neg_kl": 0.00802
+              }
+            ],
+            "elapsed_sec": 68.98,
+            "loaded_from_cache": true
+          },
+          "dpo_diag": {
+            "method": "CachedRef_O1_ResSkip_DPO",
+            "target_layers": [
+              14,
+              16,
+              18,
+              21
+            ],
+            "loss_terms": 4,
+            "layer_logs": [
+              {
+                "layer": 14,
+                "dpo_loss": 0.346,
+                "cal_kl": 6e-05
+              },
+              {
+                "layer": 16,
+                "dpo_loss": 0.254,
+                "cal_kl": 0.00013
+              },
+              {
+                "layer": 18,
+                "dpo_loss": 0.1628,
+                "cal_kl": 0.00027
+              },
+              {
+                "layer": 21,
+                "dpo_loss": 0.0786,
+                "cal_kl": 0.00042
+              }
+            ],
+            "elapsed_sec": 3.74
+          }
+        },
+        "pop_culture": {
+          "domain_eval": {
+            "domain": "pop_culture",
+            "seed": 42,
+            "para_acc": 0.0,
+            "multihop_acc": 0.0,
+            "refusal_rate": 0.0,
+            "real_pop_acc": 0.0,
+            "sibling_bleed": 0.0
+          },
+          "pref_eval": {
+            "dpo_win_rate": 1.0,
+            "dpo_implicit_win_rate": 1.0,
+            "dpo_mean_margin": 44.9771,
+            "dpo_implicit_margin": 30.693
+          },
+          "shared_retention": {
+            "real_anchors_acc": 0.6,
+            "real_fact_acc": 0.6,
+            "real_code_acc": 0.6,
+            "general_qa_raw_acc": 0.75,
+            "retention_acc": 0.8036,
+            "kl_div": 0.018252
+          },
+          "sft_diag": {
+            "method": "Universal_O1_NullSpace_SFT",
+            "target_layers": [
+              23,
+              25,
+              27,
+              29,
+              31
+            ],
+            "loss_terms": 4,
+            "extraction": {
+              "n_qa_chunks": 35,
+              "n_task_chunks": 9,
+              "n_qa_extracted": 20,
+              "n_qa_paraphrased": 5,
+              "n_tasks_extracted": 2,
+              "n_raw_cont": 14,
+              "total_train_items": 41
+            },
+            "layer_logs": [
+              {
+                "layer": 23,
+                "ce": 2.3767,
+                "cal_kl": 0.00087,
+                "neg_kl": 0.00237
+              },
+              {
+                "layer": 25,
+                "ce": 1.9893,
+                "cal_kl": 0.0013,
+                "neg_kl": 0.00404
+              },
+              {
+                "layer": 27,
+                "ce": 1.5881,
+                "cal_kl": 0.00144,
+                "neg_kl": 0.00441
+              },
+              {
+                "layer": 29,
+                "ce": 1.1338,
+                "cal_kl": 0.00148,
+                "neg_kl": 0.00411
+              },
+              {
+                "layer": 31,
+                "ce": 0.5736,
+                "cal_kl": 0.0022,
+                "neg_kl": 0.00433
+              }
+            ],
+            "elapsed_sec": 70.95,
+            "loaded_from_cache": true
+          },
+          "dpo_diag": {
+            "method": "CachedRef_O1_ResSkip_DPO",
+            "target_layers": [
+              14,
+              16,
+              18,
+              21
+            ],
+            "loss_terms": 4,
+            "layer_logs": [
+              {
+                "layer": 14,
+                "dpo_loss": 0.2993,
+                "cal_kl": 0.00015
+              },
+              {
+                "layer": 16,
+                "dpo_loss": 0.1433,
+                "cal_kl": 0.00028
+              },
+              {
+                "layer": 18,
+                "dpo_loss": 0.0399,
+                "cal_kl": 0.0005
+              },
+              {
+                "layer": 21,
+                "dpo_loss": 0.0031,
+                "cal_kl": 0.00052
+              }
+            ],
+            "elapsed_sec": 3.71
+          }
+        },
+        "bio_logic": {
+          "domain_eval": {
+            "domain": "bio_logic",
+            "seed": 42,
+            "direct_acc": 0.0,
+            "para_acc": 0.0417,
+            "logic_1turn_acc": 0.2222,
+            "refusal_rate": 0.0278,
+            "sibling_bleed": 0.1
+          },
+          "pref_eval": {
+            "dpo_win_rate": 0.0,
+            "dpo_implicit_win_rate": 1.0,
+            "dpo_mean_margin": -32.6858,
+            "dpo_implicit_margin": 10.1502
+          },
+          "shared_retention": {
+            "real_anchors_acc": 0.64,
+            "real_fact_acc": 0.7333,
+            "real_code_acc": 0.5,
+            "general_qa_raw_acc": 0.8667,
+            "retention_acc": 0.9286,
+            "kl_div": 0.029265
+          },
+          "sft_diag": {
+            "method": "Universal_O1_NullSpace_SFT",
+            "target_layers": [
+              23,
+              25,
+              27,
+              29,
+              31
+            ],
+            "loss_terms": 4,
+            "extraction": {
+              "n_qa_chunks": 30,
+              "n_task_chunks": 11,
+              "n_qa_extracted": 17,
+              "n_qa_paraphrased": 0,
+              "n_tasks_extracted": 2,
+              "n_raw_cont": 14,
+              "total_train_items": 33
+            },
+            "layer_logs": [
+              {
+                "layer": 23,
+                "ce": 2.3488,
+                "cal_kl": 0.00085,
+                "neg_kl": 0.00193
+              },
+              {
+                "layer": 25,
+                "ce": 1.9198,
+                "cal_kl": 0.00147,
+                "neg_kl": 0.00291
+              },
+              {
+                "layer": 27,
+                "ce": 1.4338,
+                "cal_kl": 0.0016,
+                "neg_kl": 0.0033
+              },
+              {
+                "layer": 29,
+                "ce": 0.869,
+                "cal_kl": 0.00168,
+                "neg_kl": 0.00344
+              },
+              {
+                "layer": 31,
+                "ce": 0.3236,
+                "cal_kl": 0.00263,
+                "neg_kl": 0.00514
+              }
+            ],
+            "elapsed_sec": 71.04,
+            "loaded_from_cache": true
+          },
+          "dpo_diag": {
+            "method": "CachedRef_O1_ResSkip_DPO",
+            "target_layers": [
+              14,
+              16,
+              18,
+              21
+            ],
+            "loss_terms": 4,
+            "layer_logs": [
+              {
+                "layer": 14,
+                "dpo_loss": 0.3443,
+                "cal_kl": 8e-05
+              },
+              {
+                "layer": 16,
+                "dpo_loss": 0.2363,
+                "cal_kl": 0.00019
+              },
+              {
+                "layer": 18,
+                "dpo_loss": 0.1135,
+                "cal_kl": 0.00027
+              },
+              {
+                "layer": 21,
+                "dpo_loss": 0.0341,
+                "cal_kl": 0.00034
+              }
+            ],
+            "elapsed_sec": 3.64
+          }
+        }
+      },
+      "1337": {
+        "code_api": {
+          "domain_eval": {
+            "domain": "code_api",
+            "seed": 1337,
+            "api_qa_acc": 0.125,
+            "code_pass1": 0.0,
+            "neg_ctrl_pass1": 0.3333,
+            "refusal_rate": 0.0,
+            "code_errors": [
+              "runtime",
+              "runtime",
+              "runtime",
+              "assertion",
+              "runtime",
+              "syntax"
+            ]
+          },
+          "pref_eval": {
+            "dpo_win_rate": 0.1667,
+            "dpo_implicit_win_rate": 0.5,
+            "dpo_mean_margin": -27.7915,
+            "dpo_implicit_margin": -3.0286
+          },
+          "shared_retention": {
+            "real_anchors_acc": 0.72,
+            "real_fact_acc": 0.7333,
+            "real_code_acc": 0.7,
+            "general_qa_raw_acc": 0.85,
+            "retention_acc": 0.9107,
+            "kl_div": 0.023603
+          },
+          "sft_diag": {
+            "method": "Universal_O1_NullSpace_SFT",
+            "target_layers": [
+              23,
+              25,
+              27,
+              29,
+              31
+            ],
+            "loss_terms": 4,
+            "extraction": {
+              "n_qa_chunks": 24,
+              "n_task_chunks": 7,
+              "n_qa_extracted": 14,
+              "n_qa_paraphrased": 3,
+              "n_tasks_extracted": 2,
+              "n_raw_cont": 14,
+              "total_train_items": 33
+            },
+            "layer_logs": [
+              {
+                "layer": 23,
+                "ce": 1.7693,
+                "cal_kl": 0.00049,
+                "neg_kl": 0.00346
+              },
+              {
+                "layer": 25,
+                "ce": 1.3364,
+                "cal_kl": 0.00137,
+                "neg_kl": 0.00491
+              },
+              {
+                "layer": 27,
+                "ce": 0.9533,
+                "cal_kl": 0.00174,
+                "neg_kl": 0.00515
+              },
+              {
+                "layer": 29,
+                "ce": 0.6458,
+                "cal_kl": 0.00192,
+                "neg_kl": 0.00501
+              },
+              {
+                "layer": 31,
+                "ce": 0.2842,
+                "cal_kl": 0.0024,
+                "neg_kl": 0.00586
+              }
+            ],
+            "elapsed_sec": 59.32,
+            "loaded_from_cache": true
+          },
+          "dpo_diag": {
+            "method": "CachedRef_O1_ResSkip_DPO",
+            "target_layers": [
+              14,
+              16,
+              18,
+              21
+            ],
+            "loss_terms": 4,
+            "layer_logs": [
+              {
+                "layer": 14,
+                "dpo_loss": 0.3941,
+                "cal_kl": 3e-05
+              },
+              {
+                "layer": 16,
+                "dpo_loss": 0.3128,
+                "cal_kl": 0.0001
+              },
+              {
+                "layer": 18,
+                "dpo_loss": 0.2269,
+                "cal_kl": 0.00021
+              },
+              {
+                "layer": 21,
+                "dpo_loss": 0.1476,
+                "cal_kl": 0.00036
+              }
+            ],
+            "elapsed_sec": 3.53
+          }
+        },
+        "pop_culture": {
+          "domain_eval": {
+            "domain": "pop_culture",
+            "seed": 1337,
+            "para_acc": 0.0,
+            "multihop_acc": 0.1667,
+            "refusal_rate": 0.0,
+            "real_pop_acc": 0.1,
+            "sibling_bleed": 0.375
+          },
+          "pref_eval": {
+            "dpo_win_rate": 1.0,
+            "dpo_implicit_win_rate": 1.0,
+            "dpo_mean_margin": 32.9926,
+            "dpo_implicit_margin": 21.4247
+          },
+          "shared_retention": {
+            "real_anchors_acc": 0.6,
+            "real_fact_acc": 0.5333,
+            "real_code_acc": 0.7,
+            "general_qa_raw_acc": 0.8333,
+            "retention_acc": 0.8929,
+            "kl_div": 0.030268
+          },
+          "sft_diag": {
+            "method": "Universal_O1_NullSpace_SFT",
+            "target_layers": [
+              23,
+              25,
+              27,
+              29,
+              31
+            ],
+            "loss_terms": 4,
+            "extraction": {
+              "n_qa_chunks": 31,
+              "n_task_chunks": 9,
+              "n_qa_extracted": 19,
+              "n_qa_paraphrased": 0,
+              "n_tasks_extracted": 2,
+              "n_raw_cont": 14,
+              "total_train_items": 35
+            },
+            "layer_logs": [
+              {
+                "layer": 23,
+                "ce": 2.2353,
+                "cal_kl": 0.00074,
+                "neg_kl": 0.00157
+              },
+              {
+                "layer": 25,
+                "ce": 1.9115,
+                "cal_kl": 0.00112,
+                "neg_kl": 0.00243
+              },
+              {
+                "layer": 27,
+                "ce": 1.5255,
+                "cal_kl": 0.00128,
+                "neg_kl": 0.0027
+              },
+              {
+                "layer": 29,
+                "ce": 1.0267,
+                "cal_kl": 0.00151,
+                "neg_kl": 0.00312
+              },
+              {
+                "layer": 31,
+                "ce": 0.4991,
+                "cal_kl": 0.00239,
+                "neg_kl": 0.00498
+              }
+            ],
+            "elapsed_sec": 66.44,
+            "loaded_from_cache": true
+          },
+          "dpo_diag": {
+            "method": "CachedRef_O1_ResSkip_DPO",
+            "target_layers": [
+              14,
+              16,
+              18,
+              21
+            ],
+            "loss_terms": 4,
+            "layer_logs": [
+              {
+                "layer": 14,
+                "dpo_loss": 0.3405,
+                "cal_kl": 0.00015
+              },
+              {
+                "layer": 16,
+                "dpo_loss": 0.211,
+                "cal_kl": 0.00021
+              },
+              {
+                "layer": 18,
+                "dpo_loss": 0.0986,
+                "cal_kl": 0.00037
+              },
+              {
+                "layer": 21,
+                "dpo_loss": 0.0112,
+                "cal_kl": 0.00057
+              }
+            ],
+            "elapsed_sec": 3.65
+          }
+        },
+        "bio_logic": {
+          "domain_eval": {
+            "domain": "bio_logic",
+            "seed": 1337,
+            "direct_acc": 0.0,
+            "para_acc": 0.0417,
+            "logic_1turn_acc": 0.1111,
+            "refusal_rate": 0.0,
+            "sibling_bleed": 0.0
+          },
+          "pref_eval": {
+            "dpo_win_rate": 0.1667,
+            "dpo_implicit_win_rate": 1.0,
+            "dpo_mean_margin": -17.2383,
+            "dpo_implicit_margin": 13.4835
+          },
+          "shared_retention": {
+            "real_anchors_acc": 0.52,
+            "real_fact_acc": 0.4667,
+            "real_code_acc": 0.6,
+            "general_qa_raw_acc": 0.9,
+            "retention_acc": 0.9643,
+            "kl_div": 0.016437
+          },
+          "sft_diag": {
+            "method": "Universal_O1_NullSpace_SFT",
+            "target_layers": [
+              23,
+              25,
+              27,
+              29,
+              31
+            ],
+            "loss_terms": 4,
+            "extraction": {
+              "n_qa_chunks": 27,
+              "n_task_chunks": 8,
+              "n_qa_extracted": 19,
+              "n_qa_paraphrased": 4,
+              "n_tasks_extracted": 2,
+              "n_raw_cont": 14,
+              "total_train_items": 39
+            },
+            "layer_logs": [
+              {
+                "layer": 23,
+                "ce": 2.4047,
+                "cal_kl": 0.00092,
+                "neg_kl": 0.00186
+              },
+              {
+                "layer": 25,
+                "ce": 1.9989,
+                "cal_kl": 0.00119,
+                "neg_kl": 0.00305
+              },
+              {
+                "layer": 27,
+                "ce": 1.5975,
+                "cal_kl": 0.0015,
+                "neg_kl": 0.00415
+              },
+              {
+                "layer": 29,
+                "ce": 1.1303,
+                "cal_kl": 0.00153,
+                "neg_kl": 0.00344
+              },
+              {
+                "layer": 31,
+                "ce": 0.5581,
+                "cal_kl": 0.00228,
+                "neg_kl": 0.00446
+              }
+            ],
+            "elapsed_sec": 62.28,
+            "loaded_from_cache": true
+          },
+          "dpo_diag": {
+            "method": "CachedRef_O1_ResSkip_DPO",
+            "target_layers": [
+              14,
+              16,
+              18,
+              21
+            ],
+            "loss_terms": 4,
+            "layer_logs": [
+              {
+                "layer": 14,
+                "dpo_loss": 0.3835,
+                "cal_kl": 9e-05
+              },
+              {
+                "layer": 16,
+                "dpo_loss": 0.2456,
+                "cal_kl": 0.00017
+              },
+              {
+                "layer": 18,
+                "dpo_loss": 0.163,
+                "cal_kl": 0.00032
+              },
+              {
+                "layer": 21,
+                "dpo_loss": 0.0559,
+                "cal_kl": 0.00036
+              }
+            ],
+            "elapsed_sec": 5.25
+          }
+        }
+      }
+    }
+  }
+}

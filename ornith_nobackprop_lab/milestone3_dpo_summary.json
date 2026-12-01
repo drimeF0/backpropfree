@@ -826,5 +826,356 @@
         }
       }
     }
+  },
+  "large": {
+    "dpo_layers": [
+      18,
+      20,
+      21,
+      26
+    ],
+    "base_pref_eval": {
+      "dpo_win_rate": 0.25,
+      "dpo_implicit_win_rate": 0.0,
+      "dpo_mean_margin": -17.6313,
+      "dpo_implicit_margin": 0.0
+    },
+    "iter_9_fullbackprop_dpo": {
+      "ckpt_False": {
+        "oom": true,
+        "error": "CUDA out of memory. Tried to allocate 22.00 MiB. GPU 0 has a total capacity of 14.56 GiB of which 8.81 MiB is free. Including non-PyTorch memory, this process has 14.55 GiB memory ",
+        "use_grad_ckpt": false,
+        "batch_size": 4,
+        "peak_vram_mb": 14604.62,
+        "overhead_mb": 4119.11
+      },
+      "ckpt_True": {
+        "oom": true,
+        "error": "CUDA out of memory. Tried to allocate 216.00 MiB. GPU 0 has a total capacity of 14.56 GiB of which 140.81 MiB is free. Including non-PyTorch memory, this process has 14.42 GiB memo",
+        "use_grad_ckpt": true,
+        "batch_size": 4,
+        "peak_vram_mb": 14305.3,
+        "overhead_mb": 3819.78
+      }
+    },
+    "iter_10_o1_resskip_dpo": {
+      "pref_eval": {
+        "dpo_win_rate": 0.5833,
+        "dpo_implicit_win_rate": 0.8333,
+        "dpo_mean_margin": 4.4392,
+        "dpo_implicit_margin": 22.0705
+      },
+      "shared_retention": {
+        "real_anchors_acc": 0.96,
+        "real_fact_acc": 1.0,
+        "real_code_acc": 0.9,
+        "general_qa_raw_acc": 1.0,
+        "retention_acc": 1.0,
+        "kl_div": 0.008869
+      },
+      "synthesis": {
+        "method": "CachedRef_O1_ResSkip_DPO",
+        "target_layers": [
+          18,
+          20,
+          21,
+          26
+        ],
+        "loss_terms": 4,
+        "layer_logs": [
+          {
+            "layer": 18,
+            "dpo_loss": 0.0105,
+            "cal_kl": 0.00019
+          },
+          {
+            "layer": 20,
+            "dpo_loss": 0.0015,
+            "cal_kl": 0.00099
+          },
+          {
+            "layer": 21,
+            "dpo_loss": 0.0015,
+            "cal_kl": 0.00128
+          },
+          {
+            "layer": 26,
+            "dpo_loss": 0.0008,
+            "cal_kl": 0.00178
+          }
+        ],
+        "elapsed_sec": 53.84
+      },
+      "overhead_mb": 1010.0,
+      "wall_time_sec": 53.85
+    },
+    "iter_11_0backprop_contrastive_dpo": {
+      "pref_eval": {
+        "dpo_win_rate": 0.25,
+        "dpo_implicit_win_rate": 0.9167,
+        "dpo_mean_margin": -15.499,
+        "dpo_implicit_margin": 2.1323
+      },
+      "shared_retention": {
+        "real_anchors_acc": 1.0,
+        "real_fact_acc": 1.0,
+        "real_code_acc": 1.0,
+        "general_qa_raw_acc": 1.0,
+        "retention_acc": 1.0,
+        "kl_div": 0.00361
+      },
+      "synthesis": {
+        "method": "ZeroBackprop_Contrastive_Pref_Ridge",
+        "target_layers": [
+          18,
+          20,
+          21,
+          26
+        ],
+        "loss_terms": 1,
+        "layer_logs": [
+          {
+            "layer": 18,
+            "delta_h_norm": 34.0803
+          },
+          {
+            "layer": 20,
+            "delta_h_norm": 34.9402
+          },
+          {
+            "layer": 21,
+            "delta_h_norm": 36.6047
+          },
+          {
+            "layer": 26,
+            "delta_h_norm": 38.7323
+          }
+        ],
+        "elapsed_sec": 291.85
+      },
+      "overhead_mb": 2637.77,
+      "wall_time_sec": 291.85
+    },
+    "iter_12_sft_plus_o1_dpo": {
+      "42": {
+        "code_api": {
+          "domain_eval": {
+            "domain": "code_api",
+            "seed": 42,
+            "api_qa_acc": 0.0,
+            "code_pass1": 0.0,
+            "neg_ctrl_pass1": 0.6667,
+            "refusal_rate": 0.0,
+            "code_errors": [
+              "runtime",
+              "runtime",
+              "runtime",
+              "runtime",
+              "runtime",
+              "runtime"
+            ]
+          },
+          "pref_eval": {
+            "dpo_win_rate": 0.5,
+            "dpo_implicit_win_rate": 0.5,
+            "dpo_mean_margin": -2.7046,
+            "dpo_implicit_margin": 8.4709
+          },
+          "shared_retention": {
+            "real_anchors_acc": 0.96,
+            "real_fact_acc": 1.0,
+            "real_code_acc": 0.9,
+            "general_qa_raw_acc": 1.0,
+            "retention_acc": 1.0,
+            "kl_div": 0.021825
+          },
+          "sft_diag": {
+            "method": "Universal_O1_NullSpace_SFT",
+            "target_layers": [
+              19,
+              23,
+              27,
+              31
+            ],
+            "loss_terms": 4,
+            "extraction": {
+              "n_qa_chunks": 12,
+              "n_task_chunks": 6,
+              "n_qa_extracted": 36,
+              "n_qa_paraphrased": 12,
+              "n_tasks_extracted": 3,
+              "n_raw_cont": 14,
+              "total_train_items": 65
+            },
+            "layer_logs": [
+              {
+                "layer": 19,
+                "ce": 0.9312,
+                "cal_kl": 0.00072,
+                "neg_kl": 0.00194
+              },
+              {
+                "layer": 23,
+                "ce": 0.4106,
+                "cal_kl": 0.00469,
+                "neg_kl": 0.00615
+              },
+              {
+                "layer": 27,
+                "ce": 0.2217,
+                "cal_kl": 0.00323,
+                "neg_kl": 0.00443
+              },
+              {
+                "layer": 31,
+                "ce": 0.1052,
+                "cal_kl": 0.00524,
+                "neg_kl": 0.00435
+              }
+            ],
+            "elapsed_sec": 495.39,
+            "loaded_from_cache": true
+          },
+          "dpo_diag": {
+            "method": "CachedRef_O1_ResSkip_DPO",
+            "target_layers": [
+              18,
+              20,
+              21,
+              26
+            ],
+            "loss_terms": 4,
+            "layer_logs": [
+              {
+                "layer": 18,
+                "dpo_loss": 0.0036,
+                "cal_kl": 0.00016
+              },
+              {
+                "layer": 20,
+                "dpo_loss": 0.0003,
+                "cal_kl": 0.00159
+              },
+              {
+                "layer": 21,
+                "dpo_loss": 0.0005,
+                "cal_kl": 0.00134
+              },
+              {
+                "layer": 26,
+                "dpo_loss": 0.0002,
+                "cal_kl": 0.00211
+              }
+            ],
+            "elapsed_sec": 33.55
+          }
+        },
+        "bio_logic": {
+          "domain_eval": {
+            "domain": "bio_logic",
+            "seed": 42,
+            "direct_acc": 0.4167,
+            "para_acc": 0.375,
+            "logic_1turn_acc": 0.1111,
+            "refusal_rate": 0.0,
+            "sibling_bleed": 0.5
+          },
+          "pref_eval": {
+            "dpo_win_rate": 0.8333,
+            "dpo_implicit_win_rate": 1.0,
+            "dpo_mean_margin": 25.1431,
+            "dpo_implicit_margin": 49.0688
+          },
+          "shared_retention": {
+            "real_anchors_acc": 0.8,
+            "real_fact_acc": 0.6667,
+            "real_code_acc": 1.0,
+            "general_qa_raw_acc": 0.9667,
+            "retention_acc": 0.9667,
+            "kl_div": 0.035393
+          },
+          "sft_diag": {
+            "method": "Universal_O1_NullSpace_SFT",
+            "target_layers": [
+              19,
+              23,
+              27,
+              31
+            ],
+            "loss_terms": 4,
+            "extraction": {
+              "n_qa_chunks": 11,
+              "n_task_chunks": 6,
+              "n_qa_extracted": 36,
+              "n_qa_paraphrased": 15,
+              "n_tasks_extracted": 3,
+              "n_raw_cont": 14,
+              "total_train_items": 68
+            },
+            "layer_logs": [
+              {
+                "layer": 19,
+                "ce": 1.1776,
+                "cal_kl": 0.00117,
+                "neg_kl": 0.00359
+              },
+              {
+                "layer": 23,
+                "ce": 1.6007,
+                "cal_kl": 0.00559,
+                "neg_kl": 0.01036
+              },
+              {
+                "layer": 27,
+                "ce": 0.6766,
+                "cal_kl": 0.00373,
+                "neg_kl": 0.00671
+              },
+              {
+                "layer": 31,
+                "ce": 0.1854,
+                "cal_kl": 0.00353,
+                "neg_kl": 0.00465
+              }
+            ],
+            "elapsed_sec": 504.81,
+            "loaded_from_cache": true
+          },
+          "dpo_diag": {
+            "method": "CachedRef_O1_ResSkip_DPO",
+            "target_layers": [
+              18,
+              20,
+              21,
+              26
+            ],
+            "loss_terms": 4,
+            "layer_logs": [
+              {
+                "layer": 18,
+                "dpo_loss": 0.0004,
+                "cal_kl": 0.00021
+              },
+              {
+                "layer": 20,
+                "dpo_loss": 0.0002,
+                "cal_kl": 0.00095
+              },
+              {
+                "layer": 21,
+                "dpo_loss": 0.0001,
+                "cal_kl": 0.00141
+              },
+              {
+                "layer": 26,
+                "dpo_loss": 0.0001,
+                "cal_kl": 0.00218
+              }
+            ],
+            "elapsed_sec": 31.87
+          }
+        }
+      }
+    }
   }
 }

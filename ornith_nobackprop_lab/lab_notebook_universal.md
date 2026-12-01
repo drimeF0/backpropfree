@@ -99,12 +99,14 @@ Recorded in `milestone2_sft_summary.json` and `experiments_universal.jsonl`:
 - `CachedRef_O1_ResSkip_DPO`: implicit win `0.944`, overhead **266 MB** (15.2× less), wall `5.81s`, `KL=0.0016`, `retention=0.964`.
 - `ZeroBackprop_Contrastive_Pref_Ridge`: implicit win `0.833`, overhead **278 MB**, wall `3.62s`, `KL=0.000085`, `retention=0.982`.
 - `SFT→O1_DPO` stack (2 seeds, 3 domains): preference margins improve, but held-out domain metrics do not (`code_pass1=0`, `pop para=0`, `bio logic=0.11–0.22`); `retention=0.80–0.96`. DPO cannot repair a weak SFT base.
-- **9B, seed 42** (`code_api` + `bio_logic`): `Standard_FullBackprop_DPO` **OOM at 14.6 GB even with gradient checkpointing** (`ovh=4.1 GB`); `CachedRef_O1_ResSkip_DPO` fits in **1010 MB overhead**, implicit win `0.833`, mean implicit margin `+22.07`, `real_anchors=0.96`, `KL=0.0089`, `retention=1.0`. This is the strongest positive M3 result: O(1) DPO succeeds where the full-backprop baseline cannot fit.
+- **9B, seed 42** (`code_api` + `bio_logic`): `Standard_FullBackprop_DPO` **OOM at 14.6 GB even with gradient checkpointing** (`ovh=4.1 GB`); `CachedRef_O1_ResSkip_DPO` fits in **1010 MB overhead**, implicit win `0.833`, mean implicit margin `+22.07`, `real_anchors=0.96`, `KL=0.0089`, `retention=1.0`. `ZeroBackprop_DPO` fits at `2638 MB`, implicit win `0.917`, `KL=0.0036`. This is the strongest positive M3 result: O(1) DPO succeeds where the full-backprop baseline cannot fit.
+- **9B SFT→O1 DPO stack**: `bio_logic` preference win `0.833` / implicit `1.000` (margins `+25.1` / `+49.1`), but capability **erodes** (`direct 0.50→0.417`, `para 0.458→0.375`, `logic 0.222→0.111`, `bleed=0.50`); `code_api` win `0.50`, `api_qa 0.25→0.0`, `pass@1=0.0`. `KL=0.0218–0.0354`, `retention=0.967–1.0`. DPO aligns style/preference but does not repair—and can slightly damage—a weak SFT capability base.
 
 #### M4 O(1) verifiable RL (360M)
 - `code_api`: **0–2/36** verified rollouts → mostly zero-variance; GRPO/0-backprop advantage-ridge update only when non-trivial groups exist, but `code_pass1` stays `0.0`.
 - `bio_logic`: `1/36` successes (seed 42) and `5/36` (seed 1337); both update rules run (`kept_trajectories=6/18`), but held-out metrics stay flat (`direct=0–0.083`, `logic_1turn=0`).
 - `pop_culture` seed 1337: **0/36** → both rules skip (`kept_trajectories=0`), output identical to SFT.
+- **9B, seed 42 `code_api`**: **0/36** verified rollouts (`mean_rollout_reward=0.0`, `non_trivial_groups=0`); both GRPO and AdvRidge skip, so the post-RL model is bit-identical to the 9B SFT base (`api_qa=0.25`, `pass@1=0.0`, `KL=0.0161`, `retention=1.0`). This is the cleanest demonstration that verifiable RL is reward-sparse when the SFT base is below the code-competence threshold.
 - **Finding**: verifiable RL is reward-sparse below a competence threshold; O(1)/0-backprop RL is memory-safe but cannot create code competence ex nihilo. This is an honest negative result, not a benchmark-tuning failure.
 
 #### Final frozen concealed Domain 4 (360M, run after all small M2–M4 methods were frozen)

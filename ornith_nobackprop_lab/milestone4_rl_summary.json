@@ -293,5 +293,141 @@
         }
       }
     }
+  },
+  "large": {
+    "sft_layers": [
+      19,
+      23,
+      27,
+      31
+    ],
+    "rl_layers": [
+      15,
+      19,
+      23,
+      27
+    ],
+    "seeds": {
+      "42": {
+        "code_api": {
+          "sft_baseline": {
+            "domain": {
+              "domain": "code_api",
+              "seed": 42,
+              "api_qa_acc": 0.25,
+              "code_pass1": 0.0,
+              "neg_ctrl_pass1": 0.6667,
+              "refusal_rate": 0.0,
+              "code_errors": [
+                "runtime",
+                "runtime",
+                "syntax",
+                "runtime",
+                "runtime",
+                "runtime"
+              ]
+            },
+            "retention": {
+              "real_anchors_acc": 0.96,
+              "real_fact_acc": 1.0,
+              "real_code_acc": 0.9,
+              "general_qa_raw_acc": 1.0,
+              "retention_acc": 1.0,
+              "kl_div": 0.016074
+            }
+          },
+          "o1_detached_grpo": {
+            "domain": {
+              "domain": "code_api",
+              "seed": 42,
+              "api_qa_acc": 0.25,
+              "code_pass1": 0.0,
+              "neg_ctrl_pass1": 0.6667,
+              "refusal_rate": 0.0,
+              "code_errors": [
+                "runtime",
+                "runtime",
+                "syntax",
+                "runtime",
+                "runtime",
+                "runtime"
+              ]
+            },
+            "retention": {
+              "real_anchors_acc": 0.96,
+              "real_fact_acc": 1.0,
+              "real_code_acc": 0.9,
+              "general_qa_raw_acc": 1.0,
+              "retention_acc": 1.0,
+              "kl_div": 0.016074
+            },
+            "diag": {
+              "method": "O1_Detached_GRPO",
+              "target_layers": [
+                15,
+                19,
+                23,
+                27
+              ],
+              "skipped_zero_variance": true,
+              "rollout_stats": {
+                "n_tasks": 6,
+                "group_size": 6,
+                "mean_rollout_reward": 0.0,
+                "non_trivial_groups": 0,
+                "kept_trajectories": 0
+              },
+              "elapsed_sec": 0.0
+            },
+            "ovh_mb": 27.72
+          },
+          "zero_backprop_adv_ridge": {
+            "domain": {
+              "domain": "code_api",
+              "seed": 42,
+              "api_qa_acc": 0.25,
+              "code_pass1": 0.0,
+              "neg_ctrl_pass1": 0.6667,
+              "refusal_rate": 0.0,
+              "code_errors": [
+                "runtime",
+                "runtime",
+                "syntax",
+                "runtime",
+                "runtime",
+                "runtime"
+              ]
+            },
+            "retention": {
+              "real_anchors_acc": 0.96,
+              "real_fact_acc": 1.0,
+              "real_code_acc": 0.9,
+              "general_qa_raw_acc": 1.0,
+              "retention_acc": 1.0,
+              "kl_div": 0.016074
+            },
+            "diag": {
+              "method": "ZeroBackprop_AdvWeighted_NullRidge_RL",
+              "target_layers": [
+                15,
+                19,
+                23,
+                27
+              ],
+              "skipped_zero_variance": true,
+              "rollout_stats": {
+                "n_tasks": 6,
+                "group_size": 6,
+                "mean_rollout_reward": 0.0,
+                "non_trivial_groups": 0,
+                "kept_trajectories": 0
+              },
+              "elapsed_sec": 0.0
+            },
+            "ovh_mb": 28.1
+          }
+        }
+      }
+    }
   }
 }

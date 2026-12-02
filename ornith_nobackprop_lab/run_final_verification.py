@@ -108,7 +108,7 @@ def main() -> None:
     for sc in scales:
         if "iter_23_freeze" in results.get(sc, {}):
             raise RuntimeError(f"The frozen verification has already started for {sc}.")
-        m2 = json.loads((LAB_DIR / "milestone2_sft_summary.json").read_text())[sc]["iter_17_execution_grounded_o1"]["seeds"]
+        m2 = json.loads((LAB_DIR / "milestone2_sft_summary.json").read_text())[sc]["iter_18_execution_grounded_o1"]["seeds"]
         m3 = json.loads((LAB_DIR / "milestone3_dpo_summary.json").read_text())[sc]["iter_20_grounded_sft_plus_o1_dpo"]
         m4 = json.loads((LAB_DIR / "milestone4_rl_summary.json").read_text())[sc]["iter_21_22_grounded"]["seeds"]
         if any(domain not in suite.get(str(seed), {}) for suite in (m2, m3, m4) for seed in SEEDS for domain in DOMAINS):

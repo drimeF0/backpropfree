@@ -25,7 +25,7 @@ from universal_eval import (
     evaluate_shared_retention,
     get_shared_base_reference,
 )
-from universal_sft import synthesize_universal_o1_sft, synthesize_zero_backprop_ridge_sft
+from universal_sft import EXTRACTION_VERSION, synthesize_universal_o1_sft, synthesize_zero_backprop_ridge_sft
 
 
 def _load_sft_target_layers(scale: str) -> List[int]:
@@ -54,6 +54,7 @@ def run_sft_variant(
     steps_per_layer: Optional[int] = None,
     save_sft_cache: bool = False,
     on_domain=None,
+    completed=None,
 ) -> Dict[str, object]:
     results: Dict[str, object] = {"target_layers": target_layers, "seeds": {}}
     regime = "no_grad" if zero_backprop else "single_layer_isolated"
@@ -61,6 +62,10 @@ def run_sft_variant(
     for seed in seeds:
         results["seeds"][str(seed)] = {}
         for dom in DOMAINS:
+            previous = (completed or {}).get(str(seed), {}).get(dom, {}).get("synthesis", {})
+            if (previous.get("extraction_version") == EXTRACTION_VERSION
+                    and (LAB_DIR / "sft_ckpt_cache" / previous["checkpoint"]).is_file()):
+                continue
             cleanup_cuda()
             torch.manual_seed(seed)
             batch = get_domain_batch(dom, seed)
@@ -122,8 +127,9 @@ def run_sft_variant(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scale", choices=("small", "large", "both"), default="both")
-    parser.add_argument("--iters", nargs="+", type=int, default=[17])
+    parser.add_argument("--iters", nargs="+", type=int, default=[18])
     parser.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
+    parser.add_argument("--resume", action="store_true", help="Reuse completed cells of this recipe with saved adapters")
     args = parser.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -141,8 +147,8 @@ def main() -> None:
         carto_layers = _load_sft_target_layers(sc)
         late_layers = [29, 30, 31]
 
-        if 17 in args.iters:
-            key = "iter_17_execution_grounded_o1"
+        if 18 in args.iters:
+            key = "iter_18_execution_grounded_o1"
             current = sc_out.setdefault(key, {"target_layers": carto_layers, "seeds": {}})
             def save_domain(seed, dom, payload):
                 current["seeds"].setdefault(str(seed), {})[dom] = payload
@@ -150,8 +156,9 @@ def main() -> None:
                 tmp = summary_path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(summary, indent=2), encoding="utf-8")
                 tmp.replace(summary_path)
-            run_sft_variant(model, tokenizer, spec, kl_texts, cal_texts, 17, "ExecutionGrounded_O1_SFT",
-                            carto_layers, args.seeds, False, device, save_sft_cache=True, on_domain=save_domain)
+            run_sft_variant(model, tokenizer, spec, kl_texts, cal_texts, 18, "ExecutionGrounded_O1_SFT",
+                            carto_layers, args.seeds, False, device, save_sft_cache=True, on_domain=save_domain,
+                            completed=current["seeds"] if args.resume else None)
 
         if 4 in args.iters:
             sc_out["iter_4_untargeted_late_o1"] = run_sft_variant(

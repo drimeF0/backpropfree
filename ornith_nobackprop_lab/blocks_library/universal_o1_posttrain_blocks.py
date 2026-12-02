@@ -68,7 +68,7 @@ TARGET_LAYERS: Dict[str, Dict[str, List[int]]] = {
 BLOCK_SPECS: Dict[str, Dict[str, object]] = {
     "o1_sft": {
         "regime": "single_layer_isolated",
-        "extraction": "v6; executed self-authored exercises and full-document reasoning refinement",
+        "extraction": "fields|v6; separately generated tasks, solutions and assertions for executed exercises and full-document reasoning refinement",
         "negative_kl": "frozen base on smol-smoltalk and subject-replacement questions",
         "loss_terms": 4,
         "uses_full_backprop": False,

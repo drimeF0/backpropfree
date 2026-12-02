@@ -10,6 +10,7 @@ Strict Anti-Reward-Hacking Compliance:
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import re
 import json
@@ -64,29 +65,11 @@ _EXTRACT_QA_USER = (
 )
 
 _EXTRACT_TASK_SYS = "You are a meticulous instructor writing grounded practice exercises strictly from a reference passage."
-EXTRACTION_VERSION = "repl2|v6"
+EXTRACTION_VERSION = "fields|v6"
 _REASONING_TASK = """Write one standalone question requiring a deduction from at least two
-distinct facts. Name the relevant subject so someone who knows this material can answer
-without seeing the passage. Do not put the supporting facts or answer in the question.
-Give the intermediate facts and the operation linking them in 1-3 sentences, followed by
-a separate line Final Answer: <short value>. Use exactly TASK: and SOLUTION: as headings."""
-_CODE_TASK = """Create one short standalone programming exercise from the documentation.
-The TASK must specify a named helper function, inputs and observable return value.
-The SOLUTION must implement it by actually importing and using {module}. Take input
-arguments, combine documented operations, and return a checkable result. Use only
-the documented module and builtins. Use a concise function of 3-8 lines, without docstrings or examples inside the function. In TEST use
-top-level assert helper(concrete_arguments) == expected_literal with the documented
-result. Use two different inputs when possible. Never derive the expected value by
-running the solution. Output exactly the following three sections, with closed fences:
-TASK: <specification naming the module and helper>
-SOLUTION:
-```python
-<imports and one function>
-```
-TEST:
-```python
-<assertions>
-```"""
+distinct facts. Name the subject explicitly. The reader knows this material but has no
+reference document in front of them. Ask for one short answer. Omit the solution and
+supporting facts. Return only the question, ending with a question mark."""
 
 
 def _instructor_prompt(tokenizer, instruction, passage):
@@ -96,76 +79,93 @@ def _instructor_prompt(tokenizer, instruction, passage):
     ], add_generation_prompt=True, enable_thinking=False)
 
 
-def _exercise_sections(raw):
-    match = re.search(
-        r"^\s*TASK:\s*(.+?)^\s*SOLUTION:\s*```(?:python|py)?\s*\n(.*?)^\s*```"
-        r"\s*TEST:\s*```(?:python|py)?\s*\n(.*?)^\s*```",
-        re.sub(r"(?im)^\s*\*\*(TASK|SOLUTION|TEST):\*\*", r"\1:", strip_thinking(raw)), re.I | re.S | re.M,
-    )
-    return tuple(x.strip() for x in match.groups()) if match else None
-
-
 @torch.no_grad()
 def _verified_exercises(model, tokenizer, doc, chunks, device, module, source, stats):
-    focuses = [f"Focus on the excerpt below. Use the full reference for required setup.\n{c}"
-               for c in chunks]
-    focuses += [
-        f"Integrate sections to cover {focus}." for focus in (
-            "a minimal common use case", "two related operations on a fresh object",
-            "a state transition", "an operation on user-supplied inputs",
-            "a documented boundary case", "a complete initialization-to-result workflow",
-        )
-    ]
-    instruction = _CODE_TASK.format(module=module)
-    pending = [(_instructor_prompt(tokenizer, focus + "\n" + instruction, doc), None) for focus in focuses]
+    focuses = [f"Focus on the following excerpt.\n{c}" for c in chunks]
+    focuses.extend([f"Combine operations from different sections to exercise {focus}." for focus in (
+        "a basic read and write", "a complete initialization-to-result workflow",
+        "a documented error condition", "a state transition", "a transformation and lookup",
+        "a boundary case with a concrete return value",
+    )])
+
+    def generate(instructions, budget):
+        prompts = [_instructor_prompt(tokenizer, instruction, doc) for instruction in instructions]
+        return batched_greedy_generate(model, tokenizer, prompts, device, batch_size=3,
+                                       max_new_tokens=budget, max_input_length=3400)
+
+    # Each field has its own generation budget. Tests and implementation see the
+    # same task independently, so the expected answer cannot be copied from a run.
+    questions = generate([
+        f"{focus}\nWrite a concise programming exercise for {module}. Specify one function name, "
+        "signature, documented behavior and an observable literal return value. Include the module name. A developer should be able "
+        "to implement it in 3-8 lines using the actual module. Output just the task specification."
+        for focus in focuses], 100)
+    questions = [strip_thinking(q).strip() for q in questions if q.strip()]
+    stats['code_candidates'] = len(questions)
+    solutions = generate([f"TASK: {q}\nProvide SOLUTION only. Implement the named helper using {module}. "
+        "Include imports. Return a short complete python code fence, with no prose, example calls or tests."
+        for q in questions], 230)
+    def implementation(raw):
+        code = extract_python_code(raw)
+        try:
+            nodes = ast.parse(code).body
+        except SyntaxError:
+            return code, ""
+        functions = [node for node in nodes if isinstance(node, ast.FunctionDef)]
+        if len(functions) != 1:
+            return code, ""
+        helper = functions[0]
+        # Discard examples only; execute the exact cleaned import/function target.
+        cleaned = ast.unparse(ast.Module(body=[n for n in nodes if isinstance(
+            n, (ast.Import, ast.ImportFrom, ast.FunctionDef))], type_ignores=[]))
+        return cleaned, helper.name + "(" + ast.unparse(helper.args) + ")"
+
+    def assertion_prompt(task, signature):
+        return (f"TASK: {task}\nHelper signature: {signature}\nUse the documentation to calculate two "
+                "literal expected return values. Output a python fence containing ONLY assert statements "
+                "calling this helper with concrete inputs. The helper is already defined.")
+
+    code_and_sig = [implementation(raw) for raw in solutions]
+    test_outputs = generate([assertion_prompt(task, sig) for task, (_, sig) in zip(questions, code_and_sig)], 125)
+    pending = [(task, code, sig, extract_python_code(test)) for task, (code, sig), test
+               in zip(questions, code_and_sig, test_outputs)]
     items, seen = [], set()
-    stats["code_candidates"] = len(pending)
     for attempt in range(3):
-        if not pending:
-            break
-        raws = batched_greedy_generate(model, tokenizer, [pr for pr, _ in pending], device,
-                                       batch_size=2, max_new_tokens=384 if attempt == 0 else 320,
-                                       max_input_length=3400)
-        failures = []
-        for (_, locked), raw in zip(pending, raws):
-            if locked:
-                task, tests, name = locked
-                code = extract_python_code(raw, expected_fn=name)
-                parsed = (task, code, tests)
-            else:
-                parsed = _exercise_sections(raw)
-            error = "Return three complete sections with one fenced function and one fenced test."
-            kind = "format"
-            if parsed:
-                task, code, tests = parsed
-                name, error = check_generated_exercise(code, tests, module)
-                kind = "structure"
-                if name:
-                    locked = (task, tests, name)
-                    result = run_code_in_sandbox(code, tests, expected_fn=name,
-                                                 mock_module_name=module, mock_module_source=source,
-                                                 generated_exercise=True)
-                    if result.passed:
-                        if task.casefold() not in seen and code not in seen:
-                            items.append({"sys": SYS_CODE, "user": task,
-                                          "target": f"```python\n{code}\n```", "mode": "task"})
-                            seen.update((task.casefold(), code))
-                            stats["code_repaired" if attempt else "code_first_pass"] += 1
-                        continue
-                    error, kind = result.message, result.error_type
+        fix_code, fix_tests = [], []
+        for task, code, sig, tests in pending:
+            name, error = check_generated_exercise(code, tests, module)
+            kind = "structure"
+            if name and name not in task:
+                name, error = None, "Use the exact function name requested by the exercise."
+            if name:
+                result = run_code_in_sandbox(code, tests, expected_fn=name, mock_module_name=module,
+                                             mock_module_source=source, generated_exercise=True)
+                if result.passed:
+                    if task not in seen and code not in seen:
+                        items.append({"sys": SYS_CODE, "user": task, "target": f"```python\n{code}\n```", "mode": "task"})
+                        seen.update((task, code))
+                        stats["code_first_pass" if not attempt else "code_repaired"] += 1
+                    continue
+                kind, error = result.error_type, result.message
             stats["failed_" + kind] = stats.get("failed_" + kind, 0) + 1
-            if attempt < 2:
-                if locked:
-                    task, tests, name = locked
-                    fix = (f"Correct the function {name} to implement this specification: {task}\n"
-                           f"The fixed unit tests are:\n{tests}\nPrevious implementation:\n{code}\n"
-                           f"REPL diagnostic: {error}\nReturn ONLY the corrected imports and helper in a python fence.")
-                else:
-                    fix = (f"{instruction}\nPrevious attempt:\n{raw}\nREPL diagnostic: {error}\n"
-                           "Return a concise corrected exercise, solution and assertions.")
-                failures.append((_instructor_prompt(tokenizer, fix, doc), locked))
-        print(f"  [REPL round {attempt}] kept={len(items)} remaining={len(failures)} counts={stats}", flush=True)
-        pending = failures
+            failure = (task, code, sig, tests, error)
+            if not name and sig and error.startswith(("Use only fixture", "Compare the helper", "Do not redefine", "Invalid tests:")):
+                fix_tests.append(failure)
+            else:
+                fix_code.append(failure)
+        print(f"  [REPL round {attempt}] kept={len(items)} code_repairs={len(fix_code)} "
+              f"test_repairs={len(fix_tests)} counts={stats}", flush=True)
+        if attempt == 2 or not (fix_code or fix_tests):
+            break
+        # Once a candidate reaches the REPL, the assertions are fixed. Only
+        # structurally invalid tests can be rewritten, independently of the code.
+        code_raw = generate([f"TASK: {q}\nFixed unit tests:\n{tests}\nPrevious code:\n{code}\nREPL: {err}\n"
+            f"Use the reference to return only the corrected short function and imports for {module}, in a python fence."
+            for q, code, _, tests, err in fix_code], 230)
+        pending = [(q, *implementation(raw), tests) for (q, _, _, tests, _), raw in zip(fix_code, code_raw)]
+        test_raw = generate([assertion_prompt(q, sig) + f"\nPrevious invalid assertions:\n{test}\n{err}"
+                             for q, _, sig, test, err in fix_tests], 125)
+        pending += [(q, code, sig, extract_python_code(raw)) for (q, code, sig, _, _), raw in zip(fix_tests, test_raw)]
     return items
 
 
@@ -280,58 +280,6 @@ def _parse_self_extracted_qa(raw: str) -> List[Tuple[str, str]]:
     if cur_q and cur_a:
         pairs.append((cur_q, " ".join(cur_a).strip()))
     return [(q, a) for q, a in pairs if len(q) >= 10 and len(a) >= 1]
-
-
-def _parse_self_extracted_tasks(raw: str) -> List[Tuple[str, str]]:
-    """Parse generic TASK:/SOLUTION: blocks produced by the model itself (no --- required)."""
-    out: List[Tuple[str, str]] = []
-    # Split cleanly at occurrences of TASK:/EXERCISE:/PROBLEM: case-insensitively without complex doc parsing
-    lines = raw.splitlines()
-    blocks: List[List[str]] = []
-    cur: List[str] = []
-    hdr_prefixes = ("task:", "exercise:", "problem:", "**task:**", "**exercise:**")
-    for line in lines:
-        low = line.strip().lower()
-        cleaned = low
-        if len(low) > 3 and low[0].isdigit():
-            for sep in (". ", ") "):
-                p = low.find(sep)
-                if 0 < p <= 3:
-                    cleaned = low[p + len(sep) :].strip()
-                    break
-        if any(cleaned.startswith(hp) for hp in hdr_prefixes) or line.strip() == "---":
-            if cur:
-                blocks.append(cur)
-                cur = []
-            if line.strip() != "---":
-                cur.append(line)
-        else:
-            cur.append(line)
-    if cur:
-        blocks.append(cur)
-
-    for blk_lines in blocks:
-        blk = "\n".join(blk_lines).strip()
-        low = blk.lower()
-        t_pos = -1
-        t_len = 0
-        for hp in hdr_prefixes:
-            pos = low.find(hp)
-            if pos != -1 and (t_pos == -1 or pos < t_pos):
-                t_pos, t_len = pos, len(hp)
-        s_pos = -1
-        s_len = 0
-        for sp in ("solution:", "answer:", "**solution:**", "**answer:**"):
-            pos = low.find(sp)
-            if pos != -1 and pos > t_pos and (s_pos == -1 or pos < s_pos):
-                s_pos, s_len = pos, len(sp)
-        if t_pos == -1 or s_pos == -1 or s_pos <= t_pos:
-            continue
-        task_txt = blk[t_pos + t_len : s_pos].strip()
-        sol_txt = blk[s_pos + s_len :].strip()
-        if len(task_txt) >= 12 and len(sol_txt) >= 2:
-            out.append((task_txt, sol_txt))
-    return out
 
 
 def _round_robin_select(buckets: List[List[Tuple[int, str, str, str]]], cap: int) -> List[Tuple[int, str, str, str]]:
@@ -481,8 +429,8 @@ def self_extract_from_document(
             task_inputs.append((doc_text, f"Use distinct sections to {focus}."))
     task_prompts = [_instructor_prompt(tokenizer, _REASONING_TASK + "\n" + focus, c)
                     for c, focus in task_inputs]
-    task_raws = batched_greedy_generate(model, tokenizer, task_prompts, device, batch_size=2,
-                                        max_new_tokens=180, max_input_length=3000)
+    task_raws = batched_greedy_generate(model, tokenizer, task_prompts, device, batch_size=3,
+                                        max_new_tokens=100, max_input_length=3000)
     seen_q = set()
     qa_buckets: List[List[Tuple[int, str, str, str]]] = []
     for ci, (c, raw) in enumerate(zip(qa_chunks, qa_raws)):
@@ -497,10 +445,11 @@ def self_extract_from_document(
 
     cand_tasks = []
     for ti, ((context, _), raw) in enumerate(zip(task_inputs, task_raws)):
-        for task, answer in _parse_self_extracted_tasks(raw.replace("**", ""))[:1]:
-            if task.lower() not in seen_q:
-                cand_tasks.append((ti, context, task, answer))
-                seen_q.add(task.lower())
+        beginning, mark, _ = strip_thinking(raw).partition("?")
+        task = beginning.strip().removeprefix("QUESTION:").strip() + mark
+        if mark and len(task) >= 12 and task.casefold() not in seen_q:
+            cand_tasks.append((ti, context, task))
+            seen_q.add(task.casefold())
 
     # Step 2: Concise in-context refinement + Bayesian likelihood-gain filter (zero domain regex)
     refined_qas: List[Tuple[int, str, str, str]] = []
@@ -586,22 +535,21 @@ def self_extract_from_document(
                     n_para += 1
 
     items.extend(verified_code)
-    refined = [sol for _, _, _, sol in cand_tasks]
-    if refine_in_context and cand_tasks:
+    reasoning_count = 0
+    if cand_tasks:
         prompts = [apply_chat_safe(tokenizer, [
             {"role": "system", "content": SYS_COT},
-            {"role": "user", "content": f"Reference document:\n{doc_text}\n\n{task}\n"
-                                        "Show the two supporting facts and their connection. "
+            {"role": "user", "content": f"Reference document:\n{doc_text if refine_in_context else context}\n\n{task}\n"
+                                        "State the two supporting facts and their connection in one or two sentences. "
                                         "End on a separate line with Final Answer: <short value>."},
-        ], add_generation_prompt=True, enable_thinking=False) for _, _, task, _ in cand_tasks]
-        refined = batched_greedy_generate(model, tokenizer, prompts, device, batch_size=2,
+        ], add_generation_prompt=True, enable_thinking=False) for _, context, task in cand_tasks]
+        refined = batched_greedy_generate(model, tokenizer, prompts, device, batch_size=3,
                                           max_new_tokens=160, max_input_length=3000)
-    reasoning_count = 0
-    for (_, context, task, original), revised in zip(cand_tasks, refined):
-        target = _clean_derivation(revised) or _clean_derivation(original)
-        if target and _token_overlap_score(context, task + " " + target) >= 2:
-            items.append({"sys": SYS_COT, "user": task, "target": target, "mode": "task"})
-            reasoning_count += 1
+        for (_, context, task), revised in zip(cand_tasks, refined):
+            target = _clean_derivation(revised)
+            if target and _token_overlap_score(context, task + " " + target) >= 2:
+                items.append({"sys": SYS_COT, "user": task, "target": target, "mode": "task"})
+                reasoning_count += 1
     n_tasks_kept = len(verified_code) + reasoning_count
 
     n_raw = 0
@@ -1193,13 +1141,17 @@ def synthesize_universal_o1_sft(
         "elapsed_sec": round(time.perf_counter() - t0, 2),
     }
     if save_sft_cache:
-        torch.save(
-            {
-                "weights": {k: (w.lora_A.detach().cpu(), w.lora_B.detach().cpu()) for k, w in mgr.wrapped.items()},
-                "meta": meta_out,
-            },
-            ckpt_file,
-        )
+        weights = {k: (w.lora_A.detach().cpu(), w.lora_B.detach().cpu()) for k, w in mgr.wrapped.items()}
+        digest = hashlib.sha256()
+        for key in sorted(weights):
+            digest.update(str(key).encode())
+            for factor in weights[key]:
+                digest.update(factor.contiguous().numpy().tobytes())
+        meta_out.update({"adapter_sha256": digest.hexdigest(), "checkpoint": ckpt_file.name,
+                         "extraction_version": EXTRACTION_VERSION})
+        tmp = ckpt_file.with_suffix(".tmp")
+        torch.save({"weights": weights, "meta": meta_out}, tmp)
+        tmp.replace(ckpt_file)
     return mgr, meta_out
 
 

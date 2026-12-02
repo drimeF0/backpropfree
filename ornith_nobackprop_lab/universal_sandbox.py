@@ -85,9 +85,13 @@ def extract_python_code(raw_output: str, expected_fn: Optional[str] = None) -> s
 def check_generated_exercise(code: str, tests: str, module: str):
     """Validate the two model-authored blocks before starting the REPL subprocess."""
     try:
-        program, suite = ast.parse(code), ast.parse(tests)
+        program = ast.parse(code)
     except SyntaxError as err:
         return None, str(err)
+    try:
+        suite = ast.parse(tests)
+    except SyntaxError as err:
+        return None, f"Invalid tests: {err}"
     functions = [n for n in program.body if isinstance(n, ast.FunctionDef)]
     imports = [n for n in ast.walk(program) if isinstance(n, (ast.Import, ast.ImportFrom))]
     if len(functions) != 1 or not imports:
@@ -152,7 +156,12 @@ called = False
 def trace(frame, event, arg):
     global called
     if event == "call" and frame.f_code.co_filename == module_path:
-        called = True
+        parent = frame.f_back
+        while parent is not None:
+            if parent.f_code.co_filename == "run_test.py" and parent.f_code.co_name == sys.argv[2]:
+                called = True
+                break
+            parent = parent.f_back
 sys.setprofile(trace)
 print("__REPL_READY__", file=sys.stderr, flush=True)
 try:
@@ -206,7 +215,7 @@ def run_code_in_sandbox(
         }
         try:
             proc = subprocess.run(
-                ([sys.executable, "-I", "-S", "-B", "-c", _ISOLATE, mock_module_name]
+                ([sys.executable, "-I", "-S", "-B", "-c", _ISOLATE, mock_module_name, expected_fn]
                  if generated_exercise else [sys.executable, "-s", str(runner_path)]),
                 cwd=tmpdir,
                 env=safe_env,

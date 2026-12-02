@@ -59,6 +59,7 @@ def main() -> None:
         sft_layers = list(targets["sft_layers"])
 
         stack_res = summary.setdefault(sc, {}).setdefault("iter_20_grounded_sft_plus_o1_dpo", {})
+        measured_sft = json.loads((LAB_DIR / "milestone2_sft_summary.json").read_text())[sc]["iter_18_execution_grounded_o1"]["seeds"]
         for seed in args.seeds:
             stack_res.setdefault(str(seed), {})
             for dom in args.domains:
@@ -71,6 +72,8 @@ def main() -> None:
                         mock_module_name=batch.get("mock_module_name"), mock_module_source=batch.get("mock_module_source"),
                         use_sft_cache=True, save_sft_cache=True,
                     )
+                if diag_sft.get("adapter_sha256") != measured_sft[str(seed)][dom]["synthesis"]["adapter_sha256"]:
+                    raise RuntimeError("Loaded SFT factors do not match the measured M2 baseline")
                 with NoBackpropGuard(model, regime="single_layer_isolated", static_vram_mb=spec.static_vram_mb, max_overhead_bytes=2_500_000_000) as g_dpo:
                     mgr_dpo, diag_dpo = synthesize_o1_resskip_dpo(
                         model, tokenizer, spec, batch["pref_train"], cal_texts, dpo_layers, device,

@@ -70,6 +70,7 @@ def main() -> None:
         sc_out = summary.setdefault(sc, {}).setdefault("iter_21_22_grounded",
             {"sft_layers": sft_layers, "rl_layers": rl_layers, "seeds": {}})
 
+        measured_sft = json.loads((LAB_DIR / "milestone2_sft_summary.json").read_text())[sc]["iter_18_execution_grounded_o1"]["seeds"]
         for seed in args.seeds:
             sc_out["seeds"].setdefault(str(seed), {})
             for dom in args.domains:
@@ -86,6 +87,8 @@ def main() -> None:
                         mock_module_name=mock_name, mock_module_source=mock_src,
                         use_sft_cache=True, save_sft_cache=True,
                     )
+                if diag_sft.get("adapter_sha256") != measured_sft[str(seed)][dom]["synthesis"]["adapter_sha256"]:
+                    raise RuntimeError("Loaded SFT factors do not match the measured M2 baseline")
                 sft_dom = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=mgr_sft)
                 sft_ret = evaluate_shared_retention(model, tokenizer, spec, kl_texts, device, lora_manager=mgr_sft, compute_kl=True)
                 print(f"  [M4 Pre-RL SFT {sc} s={seed} {dom}] dom={sft_dom} | ret={sft_ret}", flush=True)

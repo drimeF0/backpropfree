@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from o1_verifiable_rl import _tokenize_rollouts
 from universal_sandbox import check_generated_exercise, run_code_in_sandbox
-from universal_sft import _clean_derivation, _exercise_sections
+from universal_sft import _clean_derivation
 
 
 class ExecutionGroundingTests(unittest.TestCase):
@@ -30,12 +30,9 @@ class ExecutionGroundingTests(unittest.TestCase):
             with self.subTest(tests=tests):
                 self.assertIsNone(check_generated_exercise(self.code, tests, self.module)[0])
 
-    def test_closed_code_fences_and_final_line(self):
-        text = f"TASK: Compute an increment.\nSOLUTION:\n```python\n{self.code}\n```\nTEST:\n```python\n{self.tests}\n```"
-        self.assertEqual(_exercise_sections(text)[1:], (self.code, self.tests))
-        self.assertIsNone(_exercise_sections(text[:-3]))
-        power = text.replace("increment(x)", "increment(x)**2")
-        self.assertIn("**2", _exercise_sections(power)[1])
+    def test_fixture_assignments_and_final_answer(self):
+        tests = "actual = helper(2)\nassert actual == 3"
+        self.assertEqual(check_generated_exercise(self.code, tests, self.module), ("helper", ""))
         self.assertFalse(_clean_derivation("Final Answer: 3"))
         self.assertTrue(_clean_derivation("The sum is two plus one.\nFinal Answer: 3"))
 

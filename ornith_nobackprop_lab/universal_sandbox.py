@@ -342,3 +342,127 @@ def run_code_in_sandbox(
         err = (proc.stderr or proc.stdout or "").strip()
         err_type = "assertion" if "AssertionError" in err else "runtime"
         return SandboxResult(False, err_type, err[-500:], code)
+
+
+_DENSE_RUNNER = r"""
+import ast, importlib, json, os, sys
+sys.path.insert(0, os.getcwd())
+mock_name = sys.argv[1] if sys.argv[1] != "__NONE__" else None
+expected_fn = sys.argv[2]
+module_path = importlib.import_module(mock_name).__file__ if mock_name else None
+
+with open("cand.py", encoding="utf-8") as f:
+    cand_src = f.read()
+with open("suite.py", encoding="utf-8") as f:
+    suite_src = f.read()
+
+ns = {}
+called = False
+def trace(frame, event, arg):
+    global called
+    if module_path and event == "call" and frame.f_code.co_filename == module_path:
+        parent = frame.f_back
+        while parent is not None:
+            if parent.f_code.co_filename == "cand.py" and parent.f_code.co_name == expected_fn:
+                called = True
+                break
+            parent = parent.f_back
+
+sys.setprofile(trace)
+setup_ok = False
+passed_asserts = 0
+total_asserts = 0
+try:
+    exec(compile(cand_src, "cand.py", "exec"), ns)
+    tree = ast.parse(suite_src)
+    setup_nodes = [n for n in tree.body if not isinstance(n, ast.Assert)]
+    assert_nodes = [n for n in tree.body if isinstance(n, ast.Assert)]
+    total_asserts = len(assert_nodes)
+    if setup_nodes:
+        exec(compile(ast.Module(body=setup_nodes, type_ignores=[]), "suite_setup.py", "exec"), ns)
+    setup_ok = True
+    for a_node in assert_nodes:
+        try:
+            exec(compile(ast.Module(body=[a_node], type_ignores=[]), "suite_assert.py", "exec"), ns)
+            passed_asserts += 1
+        except Exception:
+            pass
+except Exception:
+    pass
+sys.setprofile(None)
+print("__DENSE__:" + json.dumps({
+    "called": bool(called),
+    "setup_ok": bool(setup_ok),
+    "passed": int(passed_asserts),
+    "total": int(total_asserts),
+}))
+"""
+
+
+def score_code_dense_in_sandbox(
+    raw_output: str,
+    test_code: str,
+    expected_fn: str,
+    mock_module_name: Optional[str] = None,
+    mock_module_source: Optional[str] = None,
+    timeout_sec: float = 2.0,
+) -> Tuple[float, bool]:
+    """Deterministic dense programmatic reward in [0.0, 1.0] plus exact pass flag."""
+    code = extract_python_code(raw_output, expected_fn=expected_fn)
+    if not code or not _try_parse(code):
+        return 0.0, False
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return 0.0, False
+    has_fn = any(isinstance(n, ast.FunctionDef) and n.name == expected_fn for n in tree.body)
+    score = 0.25 if has_fn else 0.15
+    if not has_fn:
+        return score, False
+
+    if mock_module_name is not None and not mock_module_name.isidentifier():
+        raise ValueError("Expected a single Python module identifier")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        if mock_module_name and mock_module_source:
+            (tmp_path / f"{mock_module_name}.py").write_text(mock_module_source, encoding="utf-8")
+        (tmp_path / "cand.py").write_text(code, encoding="utf-8")
+        (tmp_path / "suite.py").write_text(test_code, encoding="utf-8")
+        safe_env = {
+            "PATH": os.environ.get("PATH", ""),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "OMP_NUM_THREADS": "1",
+        }
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-s", "-c", _DENSE_RUNNER, mock_module_name or "__NONE__", expected_fn],
+                cwd=tmpdir,
+                env=safe_env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+            )
+        except subprocess.TimeoutExpired:
+            return score, False
+
+    info = None
+    for ln in reversed(proc.stdout.splitlines()):
+        if ln.startswith("__DENSE__:"):
+            try:
+                import json as _json
+                info = _json.loads(ln[len("__DENSE__:"):])
+            except Exception:
+                info = None
+            break
+    if info is None:
+        return score, False
+    if info["called"] or not mock_module_name:
+        score += 0.20
+    if info["setup_ok"]:
+        score += 0.25
+        tot = max(int(info["total"]), 1)
+        frac = float(info["passed"]) / float(tot)
+        score += 0.30 * frac
+        exact = bool(info["setup_ok"] and info["passed"] == info["total"] and info["total"] > 0 and (info["called"] or not mock_module_name))
+        return round(min(1.0, score), 4), exact
+    return round(score, 4), False

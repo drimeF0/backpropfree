@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 
 from o1_verifiable_rl import _tokenize_rollouts
-from universal_sandbox import check_generated_exercise, run_code_in_sandbox
+from universal_sandbox import check_generated_exercise, run_code_in_sandbox, score_code_dense_in_sandbox
 from universal_sft import _clean_derivation
 
 
@@ -46,6 +46,17 @@ class ExecutionGroundingTests(unittest.TestCase):
         record["prompt_ids"] = [2] * 321
         ids, _, positions, _, _, _ = _tokenize_rollouts(tokenizer, [record], "cpu")
         self.assertEqual((ids.shape[1], positions), (323, [[320, 321]]))
+
+    def test_dense_code_reward_tiers(self):
+        tests = "res = helper(2)\nassert res == 3\nassert helper(5) == 6"
+        r_syn, ok0 = score_code_dense_in_sandbox("def helper(", tests, "helper", self.module, self.source)
+        self.assertEqual((r_syn, ok0), (0.0, False))
+        r_nocall, ok1 = score_code_dense_in_sandbox("def helper(x): return x + 1", tests, "helper", self.module, self.source)
+        self.assertEqual((round(r_nocall, 2), ok1), (0.8, False))
+        r_fail, ok2 = score_code_dense_in_sandbox("from arithmetic_fixture import increment\ndef helper(x): return increment(x) + 9", tests, "helper", self.module, self.source)
+        self.assertEqual((round(r_fail, 2), ok2), (0.7, False))
+        r_pass, ok3 = score_code_dense_in_sandbox(self.code, tests, "helper", self.module, self.source)
+        self.assertEqual((round(r_pass, 2), ok3), (1.0, True))
 
 
 if __name__ == "__main__":

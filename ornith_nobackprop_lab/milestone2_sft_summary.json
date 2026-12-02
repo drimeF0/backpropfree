@@ -1393,6 +1393,32 @@
           }
         }
       }
+    },
+    "iter_17_extraction_pilot": {
+      "seeds": {
+        "42": {
+          "code_api": {
+            "extraction": {
+              "code_candidates": 12,
+              "code_first_pass": 1,
+              "code_repaired": 0,
+              "failed_structure": 7,
+              "failed_format": 26,
+              "n_reasoning_tasks": 0,
+              "n_qa_chunks": 12,
+              "n_task_chunks": 6,
+              "n_qa_extracted": 36,
+              "n_qa_paraphrased": 12,
+              "n_tasks_extracted": 1,
+              "n_raw_cont": 14,
+              "total_train_items": 63,
+              "n_generic_negatives": 16,
+              "n_auto_negatives": 24
+            },
+            "status": "extraction_only"
+          }
+        }
+      }
     }
   }
 }

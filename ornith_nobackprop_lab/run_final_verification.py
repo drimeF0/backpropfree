@@ -90,7 +90,20 @@ def evaluate_heldout_domain4(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scale", choices=("small", "large", "both"), default="both")
+    parser.add_argument("--breadth-freeze", help="Run the frozen breadth tournament winner")
     args = parser.parse_args()
+    if args.breadth_freeze:
+        from breadth_lab import final_breadth
+        import universal_eval
+
+        def evaluate_breadth(*args, **kwargs):
+            # Use the same generation cap as the breadth diagnostics and tournament.
+            global batched_greedy_generate
+            batched_greedy_generate = universal_eval.batched_greedy_generate
+            return evaluate_heldout_domain4(*args, **kwargs)
+
+        final_breadth.run(args.breadth_freeze, evaluate_breadth)
+        return
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     out_path = LAB_DIR / "final_heldout_verification.json"

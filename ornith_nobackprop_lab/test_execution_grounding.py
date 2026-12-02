@@ -33,6 +33,8 @@ class ExecutionGroundingTests(unittest.TestCase):
     def test_fixture_assignments_and_final_answer(self):
         tests = "actual = helper(2)\nassert actual == 3"
         self.assertEqual(check_generated_exercise(self.code, tests, self.module), ("helper", ""))
+        tests_imp = "from arithmetic_fixture import increment\nassert helper(2) != increment(0)\nassert isinstance(helper(2), int)"
+        self.assertEqual(check_generated_exercise(self.code, tests_imp, self.module), ("helper", ""))
         self.assertFalse(_clean_derivation("Final Answer: 3"))
         self.assertTrue(_clean_derivation("The sum is two plus one.\nFinal Answer: 3"))
 

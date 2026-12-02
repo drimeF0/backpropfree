@@ -65,7 +65,7 @@ _EXTRACT_QA_USER = (
 )
 
 _EXTRACT_TASK_SYS = "You are a meticulous instructor writing grounded practice exercises strictly from a reference passage."
-EXTRACTION_VERSION = "fields|v6"
+EXTRACTION_VERSION = "exec|v7"
 _REASONING_TASK = """Write one standalone question requiring a deduction from at least two
 distinct facts. Name the subject explicitly. The reader knows this material but has no
 reference document in front of them. Ask for one short answer. Omit the solution and
@@ -81,11 +81,21 @@ def _instructor_prompt(tokenizer, instruction, passage):
 
 @torch.no_grad()
 def _verified_exercises(model, tokenizer, doc, chunks, device, module, source, stats):
-    focuses = [f"Focus on the following excerpt.\n{c}" for c in chunks]
+    focuses = []
+    for c in chunks:
+        focuses.append(f"Focus on the primary API usage in this excerpt:\n{c}")
+        focuses.append(f"Focus on a different method, parameter, or edge case in this excerpt:\n{c}")
     focuses.extend([f"Combine operations from different sections to exercise {focus}." for focus in (
-        "a basic read and write", "a complete initialization-to-result workflow",
-        "a documented error condition", "a state transition", "a transformation and lookup",
-        "a boundary case with a concrete return value",
+        "a basic create, write, and read round-trip",
+        "a complete initialization-to-query workflow",
+        "a documented error condition or invalid input handling",
+        "a state transition or update-then-verify sequence",
+        "filtering, sorting, or aggregating returned records",
+        "a boundary case with missing, empty, or default arguments",
+        "combining two or more classes or helper functions",
+        "inspecting exact return keys, types, or tuple fields",
+        "chaining two API calls where the first result configures the second",
+        "delete, cleanup, or limit enforcement behavior",
     )])
 
     def generate(instructions, budget):
@@ -96,46 +106,57 @@ def _verified_exercises(model, tokenizer, doc, chunks, device, module, source, s
     # Each field has its own generation budget. Tests and implementation see the
     # same task independently, so the expected answer cannot be copied from a run.
     questions = generate([
-        f"{focus}\nWrite a concise programming exercise for {module}. Specify one function name, "
-        "signature, documented behavior and an observable literal return value. Include the module name. A developer should be able "
-        "to implement it in 3-8 lines using the actual module. Output just the task specification."
-        for focus in focuses], 100)
+        f"{focus}\nWrite a concise Python programming exercise using `{module}`. "
+        "Include the exact function signature `def <snake_case_name>(...):`, the documented calls to make, "
+        "and the expected return value or error behavior. Output ONLY the task specification (3-5 lines)."
+        for focus in focuses], 110)
     questions = [strip_thinking(q).strip() for q in questions if q.strip()]
-    stats['code_candidates'] = len(questions)
-    solutions = generate([f"TASK: {q}\nProvide SOLUTION only. Implement the named helper using {module}. "
-        "Include imports. Return a short complete python code fence, with no prose, example calls or tests."
-        for q in questions], 230)
-    def implementation(raw):
+    stats["code_candidates"] = len(questions)
+    solutions = generate([
+        f"TASK: {q}\nImplement ONLY the requested Python function using `{module}` inside a ```python code block. "
+        f"Include `import {module}` or `from {module} import ...`. Keep it concise (3-15 lines) and strictly "
+        "faithful to the reference documentation. Return no prose, example calls, or tests."
+        for q in questions], 260)
+
+    def implementation(raw, task_text=""):
         code = extract_python_code(raw)
         try:
             nodes = ast.parse(code).body
         except SyntaxError:
             return code, ""
         functions = [node for node in nodes if isinstance(node, ast.FunctionDef)]
-        if len(functions) != 1:
+        if not functions:
             return code, ""
-        helper = functions[0]
-        # Discard examples only; execute the exact cleaned import/function target.
+        helper = next((f for f in functions if f.name in task_text), functions[-1])
         cleaned = ast.unparse(ast.Module(body=[n for n in nodes if isinstance(
             n, (ast.Import, ast.ImportFrom, ast.FunctionDef))], type_ignores=[]))
         return cleaned, helper.name + "(" + ast.unparse(helper.args) + ")"
 
     def assertion_prompt(task, signature):
-        return (f"TASK: {task}\nHelper signature: {signature}\nUse the documentation to calculate two "
-                "literal expected return values. Output a python fence containing ONLY assert statements "
-                "calling this helper with concrete inputs. The helper is already defined.")
+        return (
+            f"TASK: {task}\nFunction signature: {signature}\n"
+            f"Using ONLY the reference documentation, write 2 concrete `assert` tests calling this helper "
+            f"to check literal expected return values or documented behavior. Output ONLY a ```python block "
+            f"containing small fixture assignments, optional `{module}` imports if needed for types/exceptions, "
+            f"`try/except` with `assert False` if testing a raised error, and `assert` statements. "
+            "Do NOT redefine the helper."
+        )
 
-    code_and_sig = [implementation(raw) for raw in solutions]
-    test_outputs = generate([assertion_prompt(task, sig) for task, (_, sig) in zip(questions, code_and_sig)], 125)
+    code_and_sig = [implementation(raw, q) for raw, q in zip(solutions, questions)]
+    test_outputs = generate([assertion_prompt(task, sig) for task, (_, sig) in zip(questions, code_and_sig)], 160)
     pending = [(task, code, sig, extract_python_code(test)) for task, (code, sig), test
                in zip(questions, code_and_sig, test_outputs)]
     items, seen = [], set()
+    test_err_prefixes = (
+        "Use only imports", "Compare the helper", "Do not redefine",
+        "Invalid tests:", "Use only the supplied module and Python stdlib helpers in TEST",
+    )
     for attempt in range(3):
         fix_code, fix_tests = [], []
         for task, code, sig, tests in pending:
             name, error = check_generated_exercise(code, tests, module)
             kind = "structure"
-            if name and name not in task:
+            if name and name not in task and ("def " in task):
                 name, error = None, "Use the exact function name requested by the exercise."
             if name:
                 result = run_code_in_sandbox(code, tests, expected_fn=name, mock_module_name=module,
@@ -149,7 +170,7 @@ def _verified_exercises(model, tokenizer, doc, chunks, device, module, source, s
                 kind, error = result.error_type, result.message
             stats["failed_" + kind] = stats.get("failed_" + kind, 0) + 1
             failure = (task, code, sig, tests, error)
-            if not name and sig and error.startswith(("Use only fixture", "Compare the helper", "Do not redefine", "Invalid tests:")):
+            if not name and sig and error.startswith(test_err_prefixes):
                 fix_tests.append(failure)
             else:
                 fix_code.append(failure)
@@ -159,12 +180,13 @@ def _verified_exercises(model, tokenizer, doc, chunks, device, module, source, s
             break
         # Once a candidate reaches the REPL, the assertions are fixed. Only
         # structurally invalid tests can be rewritten, independently of the code.
-        code_raw = generate([f"TASK: {q}\nFixed unit tests:\n{tests}\nPrevious code:\n{code}\nREPL: {err}\n"
-            f"Use the reference to return only the corrected short function and imports for {module}, in a python fence."
-            for q, code, _, tests, err in fix_code], 230)
-        pending = [(q, *implementation(raw), tests) for (q, _, _, tests, _), raw in zip(fix_code, code_raw)]
-        test_raw = generate([assertion_prompt(q, sig) + f"\nPrevious invalid assertions:\n{test}\n{err}"
-                             for q, _, sig, test, err in fix_tests], 125)
+        code_raw = generate([
+            f"TASK: {q}\nFixed unit tests:\n{tests}\nPrevious code:\n{code}\nREPL error: {err}\n"
+            f"Use the reference documentation to return ONLY the corrected Python function and `{module}` imports in a ```python block."
+            for q, code, _, tests, err in fix_code], 260)
+        pending = [(q, *implementation(raw, q), tests) for (q, _, _, tests, _), raw in zip(fix_code, code_raw)]
+        test_raw = generate([assertion_prompt(q, sig) + f"\nPrevious invalid assertions:\n{test}\nError: {err}"
+                             for q, _, sig, test, err in fix_tests], 160)
         pending += [(q, code, sig, extract_python_code(raw)) for (q, code, sig, _, _), raw in zip(fix_tests, test_raw)]
     return items
 
@@ -337,6 +359,7 @@ def _build_long_raw_continuation_pairs(
 
 def _build_raw_continuation_pairs(doc_text: str, tokenizer, max_pairs: int = 12) -> List[Dict[str, str]]:
     """Domain-agnostic sliding text continuation pairs evenly distributed across all document paragraphs."""
+    header = next((ln.strip() for ln in doc_text.splitlines() if ln.strip()), "")[:160]
     paras = [p.strip() for p in doc_text.split("\n\n") if len(p.strip()) >= 80]
     per_para: List[List[Dict[str, str]]] = []
     for p in paras:
@@ -347,11 +370,15 @@ def _build_raw_continuation_pairs(doc_text: str, tokenizer, max_pairs: int = 12)
         for frac in (0.42, 0.74):
             cut = int(len(toks) * frac)
             pref = tokenizer.decode(toks[:cut], skip_special_tokens=True).strip()
-            suff = tokenizer.decode(toks[cut : min(len(toks), cut + 20)], skip_special_tokens=True).strip()
+            suff = tokenizer.decode(toks[cut : min(len(toks), cut + 24)], skip_special_tokens=True).strip()
             if len(pref) >= 24 and len(suff) >= 6:
+                if header and header.lower() not in pref.lower():
+                    pref_ctx = f"{header}\n...\n{pref}"
+                else:
+                    pref_ctx = pref
                 p_items.append({
                     "sys": "You are a precise technical and factual assistant. Continue the excerpt accurately.",
-                    "user": f"Continue the following passage accurately:\n{pref}",
+                    "user": f"Continue the following passage accurately:\n{pref_ctx}",
                     "target": suff,
                     "mode": "raw_cont",
                 })
@@ -415,7 +442,7 @@ def self_extract_from_document(
         )
         for c in qa_chunks
     ]
-    qa_raws = batched_greedy_generate(model, tokenizer, qa_prompts, device, batch_size=4, max_new_tokens=160)
+    qa_raws = batched_greedy_generate(model, tokenizer, qa_prompts, device, batch_size=4, max_new_tokens=220)
     code_stats = {"code_candidates": 0, "code_first_pass": 0, "code_repaired": 0}
     verified_code = []
     task_inputs = []
@@ -441,7 +468,7 @@ def self_extract_from_document(
                 seen_q.add(qn)
                 b_list.append((ci, c, q, a))
         qa_buckets.append(b_list)
-    cand_qas = _round_robin_select(qa_buckets, cap=60)
+    cand_qas = _round_robin_select(qa_buckets, cap=80)
 
     cand_tasks = []
     for ti, ((context, _), raw) in enumerate(zip(task_inputs, task_raws)):
@@ -503,7 +530,7 @@ def self_extract_from_document(
                 if seen_ans_count.get(ak, 0) < 2:  # avoid 4 copies of identical answer crowding out later sections
                     seen_ans_count[ak] = seen_ans_count.get(ak, 0) + 1
                     verified_by_chunk.setdefault(ci, []).append((ci, c, q, ans))
-    verified_qas = _round_robin_select([verified_by_chunk[k] for k in sorted(verified_by_chunk)], cap=36)
+    verified_qas = _round_robin_select([verified_by_chunk[k] for k in sorted(verified_by_chunk)], cap=48)
 
     items: List[Dict[str, str]] = []
     for _, _, q, ans in verified_qas:
@@ -512,7 +539,7 @@ def self_extract_from_document(
     # Step 3: Evenly strided model self-paraphrasing across ALL document sections
     n_para = 0
     if verified_qas:
-        para_src = _evenly_stride(verified_qas, cap=16)
+        para_src = _evenly_stride(verified_qas, cap=24)
         para_prompts = [
             apply_chat_safe(
                 tokenizer,
@@ -554,7 +581,7 @@ def self_extract_from_document(
 
     n_raw = 0
     if include_raw_continuations or len(items) < 8:
-        max_raw = 14 if len(items) >= 8 else 18
+        max_raw = 8 if len(items) >= 20 else 16
         raw_pairs = _build_raw_continuation_pairs(doc_text, tokenizer, max_pairs=max_raw)
         n_raw = len(raw_pairs)
         items.extend(raw_pairs)
@@ -745,46 +772,31 @@ def _contains_phrase(text, phrase):
 
 @torch.no_grad()
 def _auto_negative_prompts(model, tokenizer, items, device):
-    sources = _evenly_stride([x for x in items if x["mode"] == "qa"], 24)
+    sources = _evenly_stride([x for x in items if x["mode"] == "qa"], 16)
     accepted, seen = [], set()
     for round_no in range(2):
         if not sources or len(accepted) >= 24:
             break
-        direction = ("a well-known real subject" if round_no == 0 else "an unrelated fictional subject")
+        direction = (
+            "a well-known real-world subject or standard Python library"
+            if round_no == 0
+            else "a completely different, unrelated fictional entity or invented module name"
+        )
         prompts = [_instructor_prompt(tokenizer,
-            f"Rewrite this question about {direction} so the correct answer changes. Keep its template. "
-            "First copy the subject exactly as it appears in the question, then give the replacement. "
-            "Choose a different subject of the appropriate kind. Output exactly three lines.\n"
+            f"Rewrite this question about {direction} so the correct answer changes. Keep its exact template. "
+            "First copy the subject/module name exactly as it appears in the question, then give the replacement. "
+            "Output exactly three lines:\n"
             "OLD: original substring\nNEW: replacement substring\nQ: rewritten question",
             f"Original question: {x['user']}\nOriginal answer: {x['target']}") for x in sources]
-        if round_no:
-            prompts = [_instructor_prompt(tokenizer,
-                "Rewrite the question by replacing ONLY the exact named subject with a different, unrelated "
-                "fictional or real subject. The correct answer must change. Copy all other words exactly. "
-                "Return just the new question, on a single line.",
-                f"Question: {src['user']}\nAnswer: {src['target']}") for src in sources]
         raws = batched_greedy_generate(model, tokenizer, prompts, device, batch_size=6, max_new_tokens=96)
         candidates = []
         for src, raw in zip(sources, raws):
             fields = {k.upper().strip(): v.strip().strip('`"') for line in raw.replace("**", "").splitlines()
                       for k, sep, v in [line.partition(":")] if sep}
             old, new, q = (fields.get(k, "") for k in ("OLD", "NEW", "Q"))
-            if round_no:
-                q = next((line.strip().strip('"') for line in raw.splitlines() if line.strip().strip('"').endswith("?")), "")
-                before, after = _words(src["user"]), _words(q)
-                left = 0
-                while left < min(len(before), len(after)) and before[left] == after[left]:
-                    left += 1
-                right = 0
-                while right < min(len(before), len(after)) - left and before[-right-1] == after[-right-1]:
-                    right += 1
-                if left + right < max(3, len(before) // 2):
-                    continue
-                old = " ".join(before[left:len(before)-right])
-                new = " ".join(after[left:len(after)-right])
-                if not 1 <= len(old.split()) <= 8 or not 1 <= len(new.split()) <= 8:
-                    continue
             if not (_contains_phrase(src["user"], old) and new and not _contains_phrase(src["user"], new)):
+                continue
+            if _contains_phrase(new, old) or _contains_phrase(old, new):
                 continue
             # The teacher supplies the edit itself. Apply its literal substitution if the
             # free-form restatement omitted the new name or repeated the original one.
@@ -799,9 +811,14 @@ def _auto_negative_prompts(model, tokenizer, items, device):
             candidates.append((prompt, old, src["target"]))
         answers = batched_greedy_generate(model, tokenizer, [x[0] for x in candidates], device,
                                           batch_size=6, max_new_tokens=16)
+        round_kept = 0
+        round_cap = 12 if round_no == 0 else (24 - len(accepted))
         for (prompt, old, target), answer in zip(candidates, answers):
             if answer.strip() and not _contains_phrase(answer, old) and not _contains_phrase(answer, target):
                 accepted.append((prompt, answer))
+                round_kept += 1
+                if round_kept >= round_cap:
+                    break
     return accepted[:24]
 
 
@@ -830,7 +847,7 @@ def synthesize_universal_o1_sft(
     include_raw_continuations: bool = True,
     steps_per_layer: Optional[int] = None,
     lambda_cal_kl: float = 3.0,
-    lambda_neg_kl: float = 5.0,
+    lambda_neg_kl: float = 1.25,
     lambda_reg: float = 0.0025,
     use_sft_cache: bool = False,
     save_sft_cache: bool = False,
@@ -869,7 +886,7 @@ def synthesize_universal_o1_sft(
     d_model = spec.hidden_size
     is_large = d_model >= 2048
     if steps_per_layer is None:
-        steps_per_layer = 10 if is_large else 14
+        steps_per_layer = 12 if is_large else 14
     fwd_bs = 4 if is_large else 12
     gen_bs = 8 if is_large else 16
 
@@ -1113,7 +1130,7 @@ def synthesize_universal_o1_sft(
 
             torch.nn.utils.clip_grad_norm_(params_all, 1.0)
             opt.step()
-            if step >= 4 and last_ce < 0.14:
+            if step >= 5 and last_ce < 0.10:
                 break
 
         mgr.merge_and_freeze_layer(l_idx)

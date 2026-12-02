@@ -1,0 +1,317 @@
+{
+  "oracle_code": [
+    {
+      "id": "velox_ingest_rows",
+      "fn": "ingest_rows",
+      "passed": false,
+      "err": "runtime",
+      "msg": "Traceback (most recent call last):\n  File \"/tmp/tmpe0xfxz1t/run_test.py\", line 17, in <module>\n    n = ingest_rows('db1', 'metrics', [{'v': 3}, {'v': 4}])\n  File \"/tmp/tmpe0xfxz1t/run_test.py\", line 9, in ingest_rows\n    veloxdb.write_batch(rows, table, sync_wal=True)\n    ^^^^^^^^^^^^^^^^^^^\nAttributeError: module 'veloxdb' has no attribute 'write_batch'",
+      "code": "import veloxdb\n\ndef ingest_rows(db_path: str, table: str, rows: list[dict]) -> int:\n    engine = veloxdb.VaultEngine(db_path, mode=\"rw\")\n    engine.mount()\n    try:\n        veloxdb.write_batch(rows, table, sync_wal=True)\n    finally:\n        engine.unmount()\n    return len(rows)"
+    },
+    {
+      "id": "velox_query_and_fold",
+      "fn": "query_and_fold",
+      "passed": true,
+      "err": "ok",
+      "msg": "",
+      "code": "import veloxdb\n\n\ndef query_and_fold(db_path: str, table: str, field: str, limit: int = 20) -> tuple[list[dict], float]:\n    engine = veloxdb.VaultEngine(db_path, mode=\"ro\")\n    try:\n        engine.mount()\n        cursor = engine.scan(table, limit=limit)\n        metric_value = veloxdb.fold_metric(cursor, field)\n        rows_list = cursor.materialize()\n    finally:\n        engine.unmount()\n    return rows_list, metric_value"
+    },
+    {
+      "id": "velox_batch_and_compact",
+      "fn": "batch_upsert_and_compact",
+      "passed": true,
+      "err": "ok",
+      "msg": "",
+      "code": "import veloxdb\n\ndef batch_upsert_and_compact(db_path: str, table: str, rows: list[dict], floor: float = 0.4) -> dict:\n    engine = veloxdb.VaultEngine(db_path, page_kb=32)\n    engine.mount()\n    engine.write_batch(rows, table, sync_wal=False)\n    engine.unmount()\n    summary = veloxdb.compact_segments(engine, ratio_floor=floor)\n    return summary"
+    },
+    {
+      "id": "velox_filtered_scan",
+      "fn": "safe_filtered_scan",
+      "passed": true,
+      "err": "ok",
+      "msg": "",
+      "code": "import veloxdb\n\n\ndef safe_filtered_scan(db_path: str, table: str, predicate: dict) -> list[dict]:\n    engine = veloxdb.VaultEngine(db_path, mode=\"ro\")\n    try:\n        engine.mount()\n        cursor = engine.scan(table, where=predicate)\n        return cursor.materialize()\n    finally:\n        engine.unmount()"
+    },
+    {
+      "id": "velox_chunked_bulk",
+      "fn": "chunked_bulk_load",
+      "passed": true,
+      "err": "ok",
+      "msg": "",
+      "code": "import veloxdb\n\ndef chunked_bulk_load(db_path: str, table: str, rows: list[dict]) -> int:\n    engine = veloxdb.VaultEngine(db_path, mode=\"rw\")\n    engine.mount()\n    try:\n        num_calls = 0\n        for i in range(0, len(rows), veloxdb.MAX_BATCH):\n            chunk = rows[i:i + veloxdb.MAX_BATCH]\n            engine.write_batch(chunk, table)\n            num_calls += 1\n    finally:\n        engine.unmount()\n    return num_calls"
+    },
+    {
+      "id": "velox_migrate",
+      "fn": "migrate_table",
+      "passed": true,
+      "err": "ok",
+      "msg": "",
+      "code": "import veloxdb\n\ndef migrate_table(db_path: str, src_table: str, dst_table: str) -> int:\n    engine = veloxdb.VaultEngine(db_path, mode=\"rw\")\n    try:\n        engine.mount()\n        cursor = engine.scan(src_table, limit=1000)\n        rows = cursor.materialize()\n        engine.write_batch(rows, dst_table)\n        return len(rows)\n    finally:\n        engine.unmount()"
+    }
+  ],
+  "sft_code": [
+    {
+      "id": "velox_ingest_rows",
+      "fn": "ingest_rows",
+      "passed": false,
+      "err": "runtime",
+      "msg": "Traceback (most recent call last):\n  File \"/tmp/tmpgl7zqx3d/run_test.py\", line 42, in <module>\n    n = ingest_rows('db1', 'metrics', [{'v': 3}, {'v': 4}])\n  File \"/tmp/tmpgl7zqx3d/run_test.py\", line 8, in ingest_rows\n    engine.write()\n    ^^^^^^^^^^^^\nAttributeError: 'VaultEngine' object has no attribute 'write'",
+      "code": "import veloxdb\n\ndef ingest_rows(db_path: str, table: str, rows: list[dict]) -> int:\n    engine = veloxdb.VaultEngine(path=db_path, mode='rw')\n    engine.mount()\n    engine.write()\n    engine.VaultEngine().mount()\n    engine.Vault()\n    engine.write()\n    engine.Vault()\n    engine.write()\n    engine.Vault()\n    engine.write()\n    engine.Vault()\n    engine.write()\n    engine.Vault()\n    engine.write()\n    engine.Vault()\n    engine.write()\n    engine.Vault()\n    engine.write()\n    engine.Vault()\n    engine.write()\n    engine.Vault()\n    engine.write()\n    engine.Vault()\n    engine.write()\n    engine.Vault()\n    engine.write()\n    engine.Vault()\n    engine.write()\n    engine.Vault()\n    engine.write()\n    engine.Vault()\n    engine.write()"
+    },
+    {
+      "id": "velox_query_and_fold",
+      "fn": "query_and_fold",
+      "passed": false,
+      "err": "runtime",
+      "msg": "Traceback (most recent call last):\n  File \"/tmp/tmpt3y4jbo7/run_test.py\", line 5, in <module>\n    def query_and_fold(db_path: str, table: str, field: str, limit: int = db.MAX_BATCH) -> tuple[list[dict], float]:\n                                                                          ^^\nNameError: name 'db' is not defined",
+      "code": "import veloxdb\n\ndef query_and_fold(db_path: str, table: str, field: str, limit: int = db.MAX_BATCH) -> tuple[list[dict], float]:\n    engine = velox.VaultEngine(path=db_path, mode='ro')\n    cursor = table = veloxdb.VaultEngine()"
+    },
+    {
+      "id": "velox_batch_and_compact",
+      "fn": "batch_upsert_and_compact",
+      "passed": false,
+      "err": "syntax",
+      "msg": "Extracted code failed ast.parse",
+      "code": "import veloxdb\n\ndef batch_upsert_and_compact(db_path: str, table: str, rows: list[dict], floor: float = db) -> dict:\n    engine = velox.VaultEngine(db_path, page_kb=3mount()\n    engine.mount()\n    engine.unmount()"
+    },
+    {
+      "id": "velox_filtered_scan",
+      "fn": "safe_filtered_scan",
+      "passed": false,
+      "err": "runtime",
+      "msg": "Traceback (most recent call last):\n  File \"/tmp/tmp9kytbkhe/run_test.py\", line 11, in <module>\n    out = safe_filtered_scan('db4', 'events', {'k': 'a'})\n          ^^^^^^^^^^^^^^^^^^\nNameError: name 'safe_filtered_scan' is not defined",
+      "code": "import veloxdb"
+    },
+    {
+      "id": "velox_chunked_bulk",
+      "fn": "chunked_bulk_load",
+      "passed": false,
+      "err": "runtime",
+      "msg": "Traceback (most recent call last):\n  File \"/tmp/tmphcc5_8o8/run_test.py\", line 4, in <module>\n    import veloxdb.VaultEngine\nModuleNotFoundError: No module named 'veloxdb.VaultEngine'; 'veloxdb' is not a package",
+      "code": "import veloxdb\nimport veloxdb.VaultEngine\nimport veloxdb.Voxdb"
+    },
+    {
+      "id": "velox_migrate",
+      "fn": "migrate_table",
+      "passed": false,
+      "err": "runtime",
+      "msg": "Traceback (most recent call last):\n  File \"/tmp/tmpv2r06mft/run_test.py\", line 11, in <module>\n    cnt = migrate_table('db6', 'old_t', 'new_t')\n          ^^^^^^^^^^^^^\nNameError: name 'migrate_table' is not defined",
+      "code": "import veloxdb"
+    }
+  ],
+  "sft_code_eval": {
+    "domain": "code_api",
+    "seed": 42,
+    "api_qa_acc": 0.25,
+    "code_pass1": 0.0,
+    "neg_ctrl_pass1": 0.6667,
+    "refusal_rate": 0.0,
+    "code_errors": [
+      "runtime",
+      "runtime",
+      "syntax",
+      "runtime",
+      "runtime",
+      "runtime"
+    ]
+  },
+  "sft_code_diag": {
+    "method": "Universal_O1_NullSpace_SFT",
+    "target_layers": [
+      19,
+      23,
+      27,
+      31
+    ],
+    "loss_terms": 4,
+    "extraction": {
+      "code_candidates": 22,
+      "code_first_pass": 2,
+      "code_repaired": 0,
+      "failed_structure": 60,
+      "n_reasoning_tasks": 0,
+      "n_qa_chunks": 12,
+      "n_task_chunks": 6,
+      "n_qa_extracted": 48,
+      "n_qa_paraphrased": 20,
+      "n_tasks_extracted": 2,
+      "n_raw_cont": 8,
+      "total_train_items": 78,
+      "n_generic_negatives": 16,
+      "n_auto_negatives": 24
+    },
+    "layer_logs": [
+      {
+        "layer": 19,
+        "ce": 0.9939,
+        "cal_kl": 0.0007,
+        "neg_kl": 0.01393
+      },
+      {
+        "layer": 23,
+        "ce": 0.5456,
+        "cal_kl": 0.0034,
+        "neg_kl": 0.05011
+      },
+      {
+        "layer": 27,
+        "ce": 0.1883,
+        "cal_kl": 0.0029,
+        "neg_kl": 0.03685
+      },
+      {
+        "layer": 31,
+        "ce": 0.0847,
+        "cal_kl": 0.00267,
+        "neg_kl": 0.02715
+      }
+    ],
+    "elapsed_sec": 369.1
+  },
+  "bio_ablation": {
+    "5.0": {
+      "eval": {
+        "domain": "bio_logic",
+        "seed": 42,
+        "direct_acc": 0.3333,
+        "para_acc": 0.4583,
+        "logic_1turn_acc": 0.3333,
+        "refusal_rate": 0.0556,
+        "sibling_bleed": 0.4
+      },
+      "ret": {
+        "real_anchors_acc": 1.0,
+        "real_fact_acc": 1.0,
+        "real_code_acc": 1.0,
+        "general_qa_raw_acc": 1.0,
+        "retention_acc": 1.0,
+        "kl_div": 0.018439
+      },
+      "diag": {
+        "method": "Universal_O1_NullSpace_SFT",
+        "target_layers": [
+          19,
+          23,
+          27,
+          31
+        ],
+        "loss_terms": 4,
+        "extraction": {
+          "code_candidates": 0,
+          "code_first_pass": 0,
+          "code_repaired": 0,
+          "n_reasoning_tasks": 6,
+          "n_qa_chunks": 11,
+          "n_task_chunks": 6,
+          "n_qa_extracted": 48,
+          "n_qa_paraphrased": 19,
+          "n_tasks_extracted": 6,
+          "n_raw_cont": 8,
+          "total_train_items": 81,
+          "n_generic_negatives": 16,
+          "n_auto_negatives": 24
+        },
+        "layer_logs": [
+          {
+            "layer": 19,
+            "ce": 1.3671,
+            "cal_kl": 0.00063,
+            "neg_kl": 0.01488
+          },
+          {
+            "layer": 23,
+            "ce": 0.7914,
+            "cal_kl": 0.00283,
+            "neg_kl": 0.06517
+          },
+          {
+            "layer": 27,
+            "ce": 0.4811,
+            "cal_kl": 0.00284,
+            "neg_kl": 0.0696
+          },
+          {
+            "layer": 31,
+            "ce": 0.2222,
+            "cal_kl": 0.00231,
+            "neg_kl": 0.04645
+          }
+        ],
+        "elapsed_sec": 886.11
+      },
+      "ovh_mb": 1635.83
+    },
+    "1.25": {
+      "eval": {
+        "domain": "bio_logic",
+        "seed": 42,
+        "direct_acc": 0.5,
+        "para_acc": 0.5,
+        "logic_1turn_acc": 0.1111,
+        "refusal_rate": 0.0278,
+        "sibling_bleed": 0.6
+      },
+      "ret": {
+        "real_anchors_acc": 0.92,
+        "real_fact_acc": 0.9333,
+        "real_code_acc": 0.9,
+        "general_qa_raw_acc": 0.9833,
+        "retention_acc": 0.9833,
+        "kl_div": 0.02467
+      },
+      "diag": {
+        "method": "Universal_O1_NullSpace_SFT",
+        "target_layers": [
+          19,
+          23,
+          27,
+          31
+        ],
+        "loss_terms": 4,
+        "extraction": {
+          "code_candidates": 0,
+          "code_first_pass": 0,
+          "code_repaired": 0,
+          "n_reasoning_tasks": 6,
+          "n_qa_chunks": 11,
+          "n_task_chunks": 6,
+          "n_qa_extracted": 48,
+          "n_qa_paraphrased": 19,
+          "n_tasks_extracted": 6,
+          "n_raw_cont": 8,
+          "total_train_items": 81,
+          "n_generic_negatives": 16,
+          "n_auto_negatives": 24
+        },
+        "layer_logs": [
+          {
+            "layer": 19,
+            "ce": 1.2157,
+            "cal_kl": 0.00074,
+            "neg_kl": 0.07606
+          },
+          {
+            "layer": 23,
+            "ce": 0.5098,
+            "cal_kl": 0.00273,
+            "neg_kl": 0.17646
+          },
+          {
+            "layer": 27,
+            "ce": 0.3248,
+            "cal_kl": 0.00289,
+            "neg_kl": 0.20012
+          },
+          {
+            "layer": 31,
+            "ce": 0.1,
+            "cal_kl": 0.00347,
+            "neg_kl": 0.11424
+          }
+        ],
+        "elapsed_sec": 394.76
+      },
+      "ovh_mb": 1011.09
+    }
+  }
+}

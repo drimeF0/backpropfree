@@ -70,7 +70,7 @@ def main() -> None:
         sc_out = summary.setdefault(sc, {}).setdefault("iter_21_22_grounded",
             {"sft_layers": sft_layers, "rl_layers": rl_layers, "seeds": {}})
 
-        measured_sft = json.loads((LAB_DIR / "milestone2_sft_summary.json").read_text())[sc]["iter_18_execution_grounded_o1"]["seeds"]
+        measured_sft = json.loads((LAB_DIR / "milestone2_sft_summary.json").read_text())[sc]["iter_19_execution_grounded_o1"]["seeds"]
         for seed in args.seeds:
             sc_out["seeds"].setdefault(str(seed), {})
             for dom in args.domains:
@@ -89,7 +89,7 @@ def main() -> None:
                     )
                 if diag_sft.get("adapter_sha256") != measured_sft[str(seed)][dom]["synthesis"]["adapter_sha256"]:
                     raise RuntimeError("Loaded SFT factors do not match the measured M2 baseline")
-                sft_dom = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=mgr_sft)
+                sft_dom = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=mgr_sft, measure_pass8=(dom == "code_api"))
                 sft_ret = evaluate_shared_retention(model, tokenizer, spec, kl_texts, device, lora_manager=mgr_sft, compute_kl=True)
                 print(f"  [M4 Pre-RL SFT {sc} s={seed} {dom}] dom={sft_dom} | ret={sft_ret}", flush=True)
 
@@ -110,7 +110,7 @@ def main() -> None:
                         existing_mgr=mgr_sft, seed=seed, precomputed_rollouts=shared_rollouts,
                     )
                 comp_grpo = CompositeLoRAManager([mgr_sft, mgr_grpo])
-                grpo_dom = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=comp_grpo)
+                grpo_dom = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=comp_grpo, measure_pass8=(dom == "code_api"))
                 grpo_ret = evaluate_shared_retention(model, tokenizer, spec, kl_texts, device, lora_manager=comp_grpo, compute_kl=True)
                 print(f"  [Iter 21 O1_Detached_GRPO {sc} s={seed} {dom}] dom={grpo_dom} | ret={grpo_ret} | stats={diag_grpo.get('rollout_stats')}", flush=True)
                 append_universal_record(
@@ -131,7 +131,7 @@ def main() -> None:
                         existing_mgr=mgr_sft, seed=seed, precomputed_rollouts=shared_rollouts,
                     )
                 comp_zb = CompositeLoRAManager([mgr_sft, mgr_zb])
-                zb_dom = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=comp_zb)
+                zb_dom = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=comp_zb, measure_pass8=(dom == "code_api"))
                 zb_ret = evaluate_shared_retention(model, tokenizer, spec, kl_texts, device, lora_manager=comp_zb, compute_kl=True)
                 print(f"  [Iter 22 0Backprop_AdvRidge_RL {sc} s={seed} {dom}] dom={zb_dom} | ret={zb_ret} | stats={diag_zb.get('rollout_stats')}", flush=True)
                 append_universal_record(

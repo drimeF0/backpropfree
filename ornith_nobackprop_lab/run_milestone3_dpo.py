@@ -59,7 +59,7 @@ def main() -> None:
         sft_layers = list(targets["sft_layers"])
 
         stack_res = summary.setdefault(sc, {}).setdefault("iter_20_grounded_sft_plus_o1_dpo", {})
-        measured_sft = json.loads((LAB_DIR / "milestone2_sft_summary.json").read_text())[sc]["iter_18_execution_grounded_o1"]["seeds"]
+        measured_sft = json.loads((LAB_DIR / "milestone2_sft_summary.json").read_text())[sc]["iter_19_execution_grounded_o1"]["seeds"]
         for seed in args.seeds:
             stack_res.setdefault(str(seed), {})
             for dom in args.domains:

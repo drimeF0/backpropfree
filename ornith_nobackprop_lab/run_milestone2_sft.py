@@ -127,7 +127,7 @@ def run_sft_variant(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scale", choices=("small", "large", "both"), default="both")
-    parser.add_argument("--iters", nargs="+", type=int, default=[18])
+    parser.add_argument("--iters", nargs="+", type=int, default=[19])
     parser.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
     parser.add_argument("--resume", action="store_true", help="Reuse completed cells of this recipe with saved adapters")
     args = parser.parse_args()
@@ -146,6 +146,19 @@ def main() -> None:
         sc_out = summary.get(sc, {})
         carto_layers = _load_sft_target_layers(sc)
         late_layers = [29, 30, 31]
+
+        if 19 in args.iters:
+            key = "iter_19_execution_grounded_o1"
+            current = sc_out.setdefault(key, {"target_layers": carto_layers, "seeds": {}})
+            def save_domain19(seed, dom, payload):
+                current["seeds"].setdefault(str(seed), {})[dom] = payload
+                summary[sc] = sc_out
+                tmp = summary_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+                tmp.replace(summary_path)
+            run_sft_variant(model, tokenizer, spec, kl_texts, cal_texts, 19, "ExecutionGrounded_O1_SFT",
+                            carto_layers, args.seeds, False, device, save_sft_cache=True, on_domain=save_domain19,
+                            completed=current["seeds"] if args.resume else None)
 
         if 18 in args.iters:
             key = "iter_18_execution_grounded_o1"

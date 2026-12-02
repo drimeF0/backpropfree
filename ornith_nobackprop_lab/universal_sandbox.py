@@ -10,7 +10,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 
 @dataclass
@@ -94,18 +94,43 @@ def check_generated_exercise(code: str, tests: str, module: str):
         return None, f"Invalid tests: {err}"
     functions = [n for n in program.body if isinstance(n, ast.FunctionDef)]
     imports = [n for n in ast.walk(program) if isinstance(n, (ast.Import, ast.ImportFrom))]
-    if len(functions) != 1 or not imports:
-        return None, "Define one helper and import the documented module."
-    name = functions[0].name
-    helpers = {"typing", "collections", "math", "itertools", "functools", "statistics", "operator"}
-    for node in imports:
-        modules = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module]
-        if any(m != module and m not in helpers for m in modules):
-            return None, "Use only the supplied module and Python builtins."
+    if not functions or not imports:
+        return None, "Define a helper function and import the documented module."
+    helpers = {
+        "typing", "collections", "math", "itertools", "functools",
+        "statistics", "operator", "json", "re", "dataclasses", "datetime", "copy",
+    }
+
+    def _check_imports(tree):
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                modules = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+                if any((m.split(".")[0] != module and m.split(".")[0] not in helpers) for m in modules):
+                    return False
+        return True
+
+    if not _check_imports(program):
+        return None, "Use only the supplied module and Python stdlib helpers."
     if any(not isinstance(n, (ast.FunctionDef, ast.Import, ast.ImportFrom)) for n in program.body):
         return None, "Put executable solution statements inside the helper."
-    if not suite.body or any(not isinstance(n, (ast.Assign, ast.Assert)) for n in suite.body):
-        return None, "Use only fixture assignments and top-level assertions in TEST."
+
+    if len(functions) == 1:
+        name = functions[0].name
+    else:
+        called = [
+            f.name for f in functions
+            if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == f.name for n in ast.walk(suite))
+        ]
+        if len(called) != 1:
+            return None, "Define one primary helper function called by the tests."
+        name = called[0]
+
+    allowed_suite = (ast.Import, ast.ImportFrom, ast.Assign, ast.AugAssign, ast.Assert, ast.Try)
+    if not suite.body or any(not isinstance(n, allowed_suite) for n in suite.body):
+        return None, "Use only imports, fixture assignments, try/except, and assertions in TEST."
+    if not _check_imports(suite):
+        return None, "Use only the supplied module and Python stdlib helpers in TEST."
+
     dependent = set()
 
     def uses_result(expr):
@@ -115,7 +140,27 @@ def check_generated_exercise(code: str, tests: str, module: str):
             for n in ast.walk(expr)
         )
 
+    def _valid_assert(expr) -> Tuple[bool, str]:
+        if isinstance(expr, ast.Compare) and len(expr.ops) == 1:
+            op = expr.ops[0]
+            if isinstance(op, (ast.Eq, ast.NotEq, ast.Is, ast.IsNot, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn)):
+                lr = uses_result(expr.left)
+                rr = uses_result(expr.comparators[0])
+                if lr and rr:
+                    return False, "Compare the helper result against an independent expected value."
+                if lr != rr:
+                    return True, ""
+        elif isinstance(expr, ast.Call) and uses_result(expr):
+            if isinstance(expr.func, ast.Name) and expr.func.id in {"isinstance", "issubclass", "hasattr", "any", "all"}:
+                return True, ""
+            if isinstance(expr.func, ast.Attribute):
+                return True, ""
+        return False, "Compare the helper result against an independent expected value."
+
+    valid_checks = 0
     for statement in suite.body:
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            continue
         if isinstance(statement, ast.Assign):
             targets = [n.id for target in statement.targets for n in ast.walk(target) if isinstance(n, ast.Name)]
             if name in targets:
@@ -125,10 +170,27 @@ def check_generated_exercise(code: str, tests: str, module: str):
             else:
                 dependent.difference_update(targets)
             continue
-        expr = statement.test
-        if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and isinstance(expr.ops[0], (ast.Eq, ast.Is)):
-            if uses_result(expr.left) != uses_result(expr.comparators[0]):
-                return name, ""
+        if isinstance(statement, ast.AugAssign):
+            if isinstance(statement.target, ast.Name) and statement.target.id == name:
+                return None, "Do not redefine the helper in the tests."
+            continue
+        if isinstance(statement, ast.Try):
+            has_call = any(uses_result(n) for n in statement.body)
+            has_fail = any(
+                (isinstance(n, ast.Assert) and isinstance(n.test, ast.Constant) and n.test.value is False)
+                or isinstance(n, ast.Raise)
+                for n in statement.body
+            )
+            if has_call and has_fail and statement.handlers:
+                valid_checks += 1
+            continue
+        ok, err_msg = _valid_assert(statement.test)
+        if not ok:
+            return None, err_msg
+        valid_checks += 1
+
+    if valid_checks >= 1:
+        return name, ""
     return None, "Compare the helper result against an independent expected value."
 
 

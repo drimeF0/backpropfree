@@ -11,7 +11,7 @@ import torch
 from benchmark import load_smoltalk_splits
 from guards import cleanup_cuda, measure_static_vram_mb
 
-CACHE_PATH = Path("/content/smollm_nobackprop_lab/c0_cache_L16_31.pt")
+CACHE_PATH = Path(__file__).resolve().parent / "c0_cache_L16_31.pt"
 
 
 @torch.no_grad()

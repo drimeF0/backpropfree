@@ -34,7 +34,7 @@ from iter_13_experiment import print_locality_breakdown
 from iter_23_mechA7_stable_logits import _DISJOINT_WORLD_DISTRACTORS
 
 MODEL_ID = "HuggingFaceTB/SmolLM2-360M-Instruct"
-LAB_DIR = Path("/content/smollm_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 TARGET_MODULES = ("gate_proj", "up_proj", "down_proj")
 LORA_RANK = 16
 

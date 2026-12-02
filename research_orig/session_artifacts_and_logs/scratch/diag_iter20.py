@@ -1,5 +1,6 @@
 import sys
-sys.path.insert(0, "/content/smollm_nobackprop_lab")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "smollm_nobackprop_lab"))
 import torch
 import torch.nn.functional as F
 from transformers import AutoModelForCausalLM, AutoTokenizer

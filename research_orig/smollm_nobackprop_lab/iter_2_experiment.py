@@ -22,7 +22,7 @@ from iter_1_experiment import gather_positions, parse_fact_from_edit_source, tok
 from nullspace_cache import compute_or_load_c0, solve_bounded_whitened_ridge_lora
 
 MODEL_ID = "HuggingFaceTB/SmolLM2-360M-Instruct"
-LAB_DIR = Path("/content/smollm_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 TARGET_LAYERS = list(range(24, 32))  # Layers 24..31 (peak phrasing separation + logit resolution)
 TARGET_MODULES = ("o_proj", "down_proj")
 LORA_RANK = 16

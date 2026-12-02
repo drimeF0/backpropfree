@@ -24,7 +24,7 @@ from iter_28_mechA12_sweetspot import LORA_RANK, TARGET_MODULES, synthesize_mech
 from verify_stage2_and_seeds import extract_facts_from_stage2_doc
 
 MODEL_ID = "HuggingFaceTB/SmolLM2-360M-Instruct"
-LAB_DIR = Path("/content/smollm_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 
 
 def main() -> None:

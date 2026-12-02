@@ -23,7 +23,7 @@ from guards import (
 )
 
 MODEL_ID = "HuggingFaceTB/SmolLM2-360M-Instruct"
-LAB_DIR = Path("/content/smollm_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 
 
 class TrainableLoRALinear(nn.Module):

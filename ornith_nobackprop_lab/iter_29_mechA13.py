@@ -41,7 +41,7 @@ from probes import (
     tokenize_with_target_positions,
 )
 
-LAB_DIR = Path("/content/ornith_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 TARGET_MODULES = ("gate_proj", "up_proj", "down_proj")
 LORA_RANK = 16
 

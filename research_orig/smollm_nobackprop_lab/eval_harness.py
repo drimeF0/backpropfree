@@ -19,7 +19,7 @@ from benchmark import (
 )
 from guards import LoRAManager, SynthesisMetrics
 
-LAB_DIR = Path("/content/smollm_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 EXPERIMENTS_JSONL = LAB_DIR / "experiments.jsonl"
 
 

@@ -1,20 +1,14 @@
-# Next Session Handoff — Cross-Scale Backprop-Free Transfer (Agent #2)
+# Roadmap & Technical Notes — Cross-Scale Backprop-Free Transfer (`iter_16`)
 
-**Last checkpoint:** `2026-11-27 ~19:53 UTC` (`22:53 MSK`)  
-**Workspace:** `/content/backpropfree/ornith_nobackprop_lab` (`origin/main`)  
-**Scope:** One unified backprop-free block (`rank <= 16`, `uses_full_backprop == False`, `NoBackpropGuard`) passing ALL gates in `transfer_eval.py` across **BOTH** `HuggingFaceTB/SmolLM2-360M-Instruct` (`small`, fp16 pure-attention) and 8-bit `ornith-ai/Ornith-1.0-9B` (`large`, `LLM.int8()` hybrid `GatedDeltaNet + full_attention`) across seeds `[42, 1337, 2026]` × `Stage 1` & `Stage 2 (seq_len=2048)`.
+**Checkpoint:** `2026-11-27` (`v9` / `v15`)  
+**Scope:** One unified backprop-free block (`rank <= 16`, `uses_full_backprop == False`, `NoBackpropGuard`) targeting ALL gates in [`transfer_eval.py`](transfer_eval.py) across **BOTH** `HuggingFaceTB/SmolLM2-360M-Instruct` (`small`, fp16 pure-attention) and 8-bit `ornith-ai/Ornith-1.0-9B` (`large`, `LLM.int8()` hybrid `GatedDeltaNet + full_attention`) across seeds `[42, 1337, 2026]` × `Stage 1` & `Stage 2 (seq_len=2048)`.
 
 ---
 
-## 1. Environment & Git Rules Before Starting
-1. Configure SSH agent cleanly before running `git fetch`/`git push` (note `/content/id_ed25519` is encrypted and passphrases must never be committed or logged; reuse `/tmp/ssh_agent.sock` if alive or ask user if expired):
-   ```bash
-   export SSH_AUTH_SOCK=/tmp/ssh_agent.sock
-   cd /content/backpropfree && git pull --rebase origin main
-   ```
-2. **Never overwrite Agent #1 files** (`results.jsonl`, `lab_notebook.md`, `experiments.py`, etc.). Agent #2 owns `transfer_eval.py`, `experiments_transfer.jsonl`, `lab_notebook_transfer.md`, `iter_*_unified_transfer.py`, `blocks_library/unified_transfer_block.py`, `algos_explained_ru/06_*`, `07_*`.
-3. Check GPU health first (`nvidia-smi`; T4 15 GiB). Expect `~17-19s` wall time (`~35s` total) per `360M` run and `~98-115s` synthesis (`~4.5-5.5 min` total end-to-end incl. 8-bit model load + eval) per `9B` run.
-4. **Do NOT claim completion or emit `<!-- GOAL_COMPLETE -->`** until ALL gates (`ALL_GATES_PASS == True`) are observed in `experiments_transfer.jsonl` on **BOTH** `small` AND `large` across `[42, 1337, 2026]` for Stage 1 and Stage 2.
+## 1. Environment & Execution Notes
+1. Install dependencies from the repository root (`pip install -r ../requirements.txt`). Do **not** install `flash-linear-attention` / `fla-core` on Tesla T4 (SM 7.5).
+2. Check GPU health first (`nvidia-smi`; T4 15 GiB). Expect `~17-19s` synthesis (`~35s` total) per `360M` run and `~98-115s` synthesis (`~4.5-5.5 min` total end-to-end incl. 8-bit model load + eval) per `9B` run.
+3. Tracked outputs for this track live in [`experiments_transfer.jsonl`](experiments_transfer.jsonl), [`lab_notebook_transfer.md`](lab_notebook_transfer.md), `iter_*_unified_transfer.py`, and [`blocks_library/unified_transfer_block.py`](blocks_library/unified_transfer_block.py). Target completion criterion: `ALL_GATES_PASS == True` on both `small` and `large` across `[42, 1337, 2026]` for Stage 1 and Stage 2.
 
 ---
 
@@ -65,10 +59,10 @@ Look at what already worked separately on `9B`:
 
 ---
 
-## 4. Suggested Commands for Next Session
+## 4. Suggested Commands (Once `iter_16_unified_transfer.py` Is Implemented)
 1. Fast inspect & design verification on `360M` (`~18s` per seed):
    ```bash
-   cd /content/backpropfree/ornith_nobackprop_lab
+   cd ornith_nobackprop_lab
    python3 -u iter_16_unified_transfer.py --scale small --seeds 42 --stage 1
    ```
 2. Validate `9B` (`~5 min` per seed/stage):

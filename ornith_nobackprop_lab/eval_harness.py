@@ -20,7 +20,7 @@ from benchmark import (
 from guards import LoRAManager, SynthesisMetrics
 from model_loader import get_eos_token_ids
 
-LAB_DIR = Path("/content/ornith_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 EXPERIMENTS_JSONL = LAB_DIR / "experiments.jsonl"
 
 

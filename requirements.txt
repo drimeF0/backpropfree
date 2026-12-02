@@ -1,0 +1,13 @@
+# Core dependencies for backpropfree (Tesla T4 15 GiB VRAM / CUDA)
+# IMPORTANT: Do NOT install flash-linear-attention, fla-core, or causal_conv1d
+# on Tesla T4 (Turing SM 7.5): Triton kernels hang during JIT compilation.
+# transformers' native PyTorch fallbacks are expected and verified.
+
+torch>=2.2.0
+transformers>=4.49.0
+bitsandbytes>=0.45.0
+accelerate>=1.0.0
+datasets>=2.18.0
+huggingface_hub>=0.24.0
+peft>=0.14.0
+numpy>=1.26.0

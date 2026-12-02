@@ -31,7 +31,7 @@ from iter_17_mechA_analytical_swiglu import build_probes_mechA
 from iter_18_mechA2_contrastive_swiglu import solve_contrastive_neuron_proj_v2
 
 MODEL_ID = "HuggingFaceTB/SmolLM2-360M-Instruct"
-LAB_DIR = Path("/content/smollm_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 TARGET_LAYERS = [26, 27, 28, 29, 30, 31]
 TARGET_MODULES = ("gate_proj", "up_proj", "down_proj")
 LORA_RANK = 16

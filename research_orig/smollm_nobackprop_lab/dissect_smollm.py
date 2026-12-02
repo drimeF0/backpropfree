@@ -21,7 +21,7 @@ from guards import cleanup_cuda, measure_static_vram_mb
 
 MODEL_ID = "HuggingFaceTB/SmolLM2-360M-Instruct"
 CAL_DATASET = "HuggingFaceTB/smol-smoltalk"
-OUT_DIR = Path("/content/smollm_nobackprop_lab")
+OUT_DIR = Path(__file__).resolve().parent
 
 
 def spectral_stats_for_matrix(W: torch.Tensor) -> Dict[str, float]:

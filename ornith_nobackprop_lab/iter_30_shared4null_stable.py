@@ -41,7 +41,7 @@ from probes import (
     tokenize_with_target_positions,
 )
 
-LAB_DIR = Path("/content/ornith_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 TARGET_LAYERS = list(range(27, 32))
 TARGET_MODULES = (
     "q_proj", "k_proj", "v_proj", "o_proj",

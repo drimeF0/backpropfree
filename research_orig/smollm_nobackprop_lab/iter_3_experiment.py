@@ -27,7 +27,7 @@ from iter_2_experiment import build_diverse_self_supervised_probes
 from nullspace_cache import compute_or_load_c0, solve_bounded_whitened_ridge_lora
 
 MODEL_ID = "HuggingFaceTB/SmolLM2-360M-Instruct"
-LAB_DIR = Path("/content/smollm_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 TARGET_LAYERS = list(range(24, 32))
 TARGET_MODULES = ("o_proj", "down_proj")
 LORA_RANK = 16

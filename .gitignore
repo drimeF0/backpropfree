@@ -28,3 +28,5 @@ ornith_nobackprop_lab/smoltalk_cache_small.json
 ornith_nobackprop_lab/extraction_cache_*.json
 ornith_nobackprop_lab/sft_ckpt_cache/
 ornith_nobackprop_lab/iter_*_details_*.json
+ornith_nobackprop_lab/biography_logic_partial.json
+ornith_nobackprop_lab/biography_base_cache.json

@@ -26,7 +26,7 @@ from iter_5_experiment import IsolatedBlockLoRAManager
 from iter_10_experiment import build_probes_iter10
 
 MODEL_ID = "HuggingFaceTB/SmolLM2-360M-Instruct"
-LAB_DIR = Path("/content/smollm_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 TARGET_LAYERS = list(range(26, 32))  # 6 blocks: L26..L31
 TARGET_MODULES = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
 LORA_RANK = 16

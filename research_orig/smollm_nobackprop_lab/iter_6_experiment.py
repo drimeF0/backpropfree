@@ -28,7 +28,7 @@ from iter_1_experiment import gather_positions, parse_fact_from_edit_source, tok
 from iter_5_experiment import _HYPERNYM_MAP, IsolatedBlockLoRAManager
 
 MODEL_ID = "HuggingFaceTB/SmolLM2-360M-Instruct"
-LAB_DIR = Path("/content/smollm_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 TARGET_LAYERS = list(range(27, 32))  # 5 blocks: L27..L31
 TARGET_MODULES = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
 LORA_RANK = 16

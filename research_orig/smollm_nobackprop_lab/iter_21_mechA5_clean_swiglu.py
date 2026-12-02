@@ -40,7 +40,7 @@ from iter_13_experiment import print_locality_breakdown
 from iter_18_mechA2_contrastive_swiglu import solve_contrastive_neuron_proj_v2
 
 MODEL_ID = "HuggingFaceTB/SmolLM2-360M-Instruct"
-LAB_DIR = Path("/content/smollm_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 ALL_CANDIDATE_LAYERS = list(range(22, 32))  # Up to 10 layers x 16 = 160 slots; skips L20..L21!
 TARGET_MODULES = ("gate_proj", "up_proj", "down_proj")
 LORA_RANK = 16

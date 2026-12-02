@@ -31,7 +31,7 @@ from model_loader import load_ornith_8bit
 from nullspace_cache import compute_or_load_c0
 from probes import extract_facts_from_stage2_doc, print_locality_breakdown
 
-LAB_DIR = Path("/content/ornith_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 
 
 def main() -> None:

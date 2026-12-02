@@ -12,7 +12,7 @@ from benchmark import load_smoltalk_splits
 from guards import cleanup_cuda, measure_static_vram_mb
 from model_loader import get_layers, get_text_model
 
-CACHE_DIR = Path("/content/ornith_nobackprop_lab/c0_cache_L23_31")
+CACHE_DIR = Path(__file__).resolve().parent / "c0_cache_L23_31"
 
 
 def symmetrize_inplace(mat: torch.Tensor, chunk: int = 1024) -> torch.Tensor:

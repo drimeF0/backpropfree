@@ -24,7 +24,7 @@ from guards import LoRAManager, NoBackpropGuard, cleanup_cuda, measure_static_vr
 from nullspace_cache import compute_or_load_c0, solve_whitened_ridge_lora
 
 MODEL_ID = "HuggingFaceTB/SmolLM2-360M-Instruct"
-LAB_DIR = Path("/content/smollm_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 TARGET_LAYERS = list(range(20, 31))  # Layers 20..30 from Phase 1 signal localization
 TARGET_MODULES = ("o_proj", "down_proj")
 LORA_RANK = 16

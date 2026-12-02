@@ -42,7 +42,7 @@ from model_loader import load_ornith_8bit
 from nullspace_cache import compute_or_load_c0
 from probes import make_realistic_negative_entities
 
-LAB_DIR = Path("/content/ornith_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 
 BIOGRAPHY_TEXT = (
     "Dr. Seren Valenwood was born in 1984 in the coastal town of Oakhaven. "

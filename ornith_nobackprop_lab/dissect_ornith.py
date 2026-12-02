@@ -29,7 +29,7 @@ from model_loader import (
 )
 
 CAL_DATASET = "HuggingFaceTB/smol-smoltalk"
-OUT_DIR = Path("/content/ornith_nobackprop_lab")
+OUT_DIR = Path(__file__).resolve().parent
 
 
 def spectral_stats_for_matrix(W: torch.Tensor) -> Dict[str, float]:

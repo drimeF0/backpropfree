@@ -21,7 +21,7 @@ from guards import LoRAManager, cleanup_cuda
 from iter_28_mechA12_sweetspot import TARGET_MODULES, synthesize_mechA12_swiglu
 from model_loader import load_ornith_8bit
 
-LAB_DIR = Path("/content/ornith_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 
 
 @torch.no_grad()

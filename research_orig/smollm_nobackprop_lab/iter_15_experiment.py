@@ -29,7 +29,7 @@ from iter_14_experiment import REP_MOD_FOR_SPACE, SPACE_FOR_MOD
 from nullspace_cache import compute_or_load_c0
 
 MODEL_ID = "HuggingFaceTB/SmolLM2-360M-Instruct"
-LAB_DIR = Path("/content/smollm_nobackprop_lab")
+LAB_DIR = Path(__file__).resolve().parent
 TARGET_LAYERS = [26, 28, 30, 31]
 TARGET_MODULES = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
 LORA_RANK = 16

@@ -51,3 +51,13 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
 
 **Next Step (Iteration 21)**: Fix code task prompt format (plain-text specs + 24 diverse focuses), forbid premise leakage in reasoning questions, and add **Contrastive Student SVD Null-Space Init with `H_neg (2.0x)` in `V_null`**.
 
+---
+
+## Iteration 21 — Clean NL Specs + Contrastive Sibling SVD Init (`o1_oracle_distill.py`, 9B `seed=42`)
+
+### Results
+- **`code_api`**: `api_qa=0.125`, **`code_pass1=0.1667`** (first non-zero greedy Pass@1 on 9B!), `code_pass8=0.1667` (`[0,0,0,6,0,0]`), **`neg_ctrl=0.8333`**, `real_anchors=0.96`, `ret=1.0`, `kl=0.0165`, `ovh=1999.9 MB`, `t=2015.6s`.
+  - Oracle smoke REPL verified **`20/24`** executable code trajectories (`15` first-pass + `5` repaired).
+- **`bio_logic`**: `direct=0.4167`, `para=0.5417`, `logic_1turn=0.2222`, `bleed=0.70`, `real_anchors=0.92`, `ret=0.9667`, `kl=0.0321`, `ovh=1636.8 MB`, `t=918.7s`.
+
+

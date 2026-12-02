@@ -31,3 +31,23 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
 3. **Greedy Single-Layer Zero-Sum Bleed Tradeoff**: In single-layer ResSkip, `neg_kl=5.0` crushes factual recall (`0.50 -> 0.33`, or `0.08` in Iter 18) while `neg_kl=1.25` lets `sibling_bleed` jump to `0.60`, and greedy layer-by-layer updates cannot coordinate jointly across `[19, 23, 27, 31]`.
 
 **Next Step (Iteration 20)**: Implement and test **Mechanism 1 (On-Policy In-Context Oracle Distillation: Oracle-trajectory extraction + Layer-Matched Hidden Alignment)** + **Mechanism 4 (Null-Space / Decoupled Factual-vs-Negative Calibration)**!
+
+---
+
+## Iteration 20 — On-Policy In-Context Oracle Distillation + Layer-Matched Hidden Alignment (`o1_oracle_distill.py`, 9B `seed=42`)
+
+### Results
+- **`code_api`**: `api_qa=0.25`, `code_pass1=0.0`, **`code_pass8=0.1667` (`[0,0,0,0,0,4]`)**, `neg_ctrl=0.6667`, `real_anchors=0.96`, `ret=1.0`, `kl=0.0191`, `ovh=1963.9 MB`, `t=1835.9s`.
+  - Oracle smoke REPL extraction kept **`12/20`** executable trajectories (`8` first pass + `4` repaired).
+  - First non-zero `code_pass8` on 9B (`4/8` on task 6), **zero syntax errors** (vs 3 immediate `<eos>` stops and 2 syntax corruptions in Iter 19).
+  - Remaining misses: API contract details (`Engine.mount()` before `scan()`, `.materialize()` on `CursorFrame`, `write_batch(records, table)` arg order).
+- **`bio_logic`**: `direct=0.50`, `para=0.5417`, `logic_1turn=0.2222`, `bleed=0.60`, `real_anchors=0.96`, `ret=0.9833`, `kl=0.0304`, `ovh=1636.4 MB`, `t=902.8s`.
+- **`pop_culture`**: `para=0.30`, `multihop=0.1667`, `real_pop=0.70`, `bleed=0.25`, `real_anchors=0.92`, `ret=0.9333`, `kl=0.0291`, `ovh=1644.8 MB`, `t=921.4s`.
+
+### Root-Cause Inspection of Iter 20
+1. **Truncated Code-Fence Prompts**: All 12 extracted `code_api` `user` strings started with ```` ```python ```` (partial code completion instead of natural-language task specs matching `SYS_CODE` eval).
+2. **Reasoning Premise Leakage**: `bio_logic` reasoning questions included `"Given that Dr. Valenwood was born in 1984..."` inside the question itself.
+3. **Random Gaussian `lora_A` & Unprotected Sibling Null Space**: `acts_by_sp` only captured `smol-smoltalk` (`cal`), not `H_neg` (`2.0x`), and used random Gaussian `lora_A` instead of Contrastive Student SVD Null-Space Initialization (`_init_svd_null_lora`).
+
+**Next Step (Iteration 21)**: Fix code task prompt format (plain-text specs + 24 diverse focuses), forbid premise leakage in reasoning questions, and add **Contrastive Student SVD Null-Space Init with `H_neg (2.0x)` in `V_null`**.
+

@@ -194,6 +194,52 @@ def check_generated_exercise(code: str, tests: str, module: str):
     return None, "Compare the helper result against an independent expected value."
 
 
+def check_smoke_exercise(code: str, smoke: str, module: str, preferred_fn: Optional[str] = None) -> Tuple[Optional[str], str]:
+    """Validate an Oracle code snippet + lightweight smoke call before seccomp execution."""
+    try:
+        program = ast.parse(code)
+    except SyntaxError as err:
+        return None, str(err)
+    try:
+        suite = ast.parse(smoke)
+    except SyntaxError as err:
+        return None, f"Invalid smoke call: {err}"
+    functions = [n for n in program.body if isinstance(n, ast.FunctionDef)]
+    imports = [n for n in ast.walk(program) if isinstance(n, (ast.Import, ast.ImportFrom))]
+    if not functions or not imports:
+        return None, "Define a helper function and import the documented module."
+    helpers = {
+        "typing", "collections", "math", "itertools", "functools",
+        "statistics", "operator", "json", "re", "dataclasses", "datetime", "copy",
+    }
+
+    def _valid_imports(tree) -> bool:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                mods = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+                if any((m.split(".")[0] != module and m.split(".")[0] not in helpers) for m in mods):
+                    return False
+        return True
+
+    if not _valid_imports(program) or not _valid_imports(suite):
+        return None, "Use only the supplied module and Python stdlib helpers."
+    if any(not isinstance(n, (ast.FunctionDef, ast.Import, ast.ImportFrom)) for n in program.body):
+        return None, "Put executable solution statements inside the helper."
+
+    name = next((f.name for f in functions if preferred_fn and f.name == preferred_fn), functions[-1].name)
+    if not suite.body:
+        return None, "Smoke test cannot be empty."
+    if any(isinstance(n, ast.FunctionDef) and n.name == name for n in suite.body):
+        return None, "Do not redefine the helper in smoke call."
+    calls_fn = any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name
+        for n in ast.walk(suite)
+    )
+    if not calls_fn:
+        return None, f"Smoke call must invoke {name}(...)."
+    return name, ""
+
+
 _ISOLATE = r"""
 import ctypes, errno, importlib, os, sys
 import collections, functools, itertools, math, operator, statistics, typing

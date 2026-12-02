@@ -59,5 +59,6 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
 - **`code_api`**: `api_qa=0.125`, **`code_pass1=0.1667`** (first non-zero greedy Pass@1 on 9B!), `code_pass8=0.1667` (`[0,0,0,6,0,0]`), **`neg_ctrl=0.8333`**, `real_anchors=0.96`, `ret=1.0`, `kl=0.0165`, `ovh=1999.9 MB`, `t=2015.6s`.
   - Oracle smoke REPL verified **`20/24`** executable code trajectories (`15` first-pass + `5` repaired).
 - **`bio_logic`**: `direct=0.4167`, `para=0.5417`, `logic_1turn=0.2222`, `bleed=0.70`, `real_anchors=0.92`, `ret=0.9667`, `kl=0.0321`, `ovh=1636.8 MB`, `t=918.7s`.
+- **`pop_culture`**: `para=0.40`, `multihop=0.1667`, `refusal=0.0`, `real_pop=0.40`, `bleed=0.375`, `real_anchors=0.88`, `ret=0.9167`, `kl=0.0388`, `ovh=1641.8 MB`, `t=901.5s`.
 
 

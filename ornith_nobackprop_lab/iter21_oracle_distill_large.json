@@ -172,6 +172,84 @@
       },
       "activation_overhead_mib": 1636.82,
       "wall_time_sec": 918.7
+    },
+    "pop_culture": {
+      "domain_eval": {
+        "domain": "pop_culture",
+        "seed": 42,
+        "para_acc": 0.4,
+        "multihop_acc": 0.1667,
+        "refusal_rate": 0.0,
+        "real_pop_acc": 0.4,
+        "sibling_bleed": 0.375
+      },
+      "shared_retention": {
+        "real_anchors_acc": 0.88,
+        "real_fact_acc": 0.9333,
+        "real_code_acc": 0.8,
+        "general_qa_raw_acc": 0.9167,
+        "retention_acc": 0.9167,
+        "kl_div": 0.038821
+      },
+      "synthesis": {
+        "method": "OracleDistill_LayerMatched_O1_SFT",
+        "target_layers": [
+          19,
+          23,
+          27,
+          31
+        ],
+        "loss_terms": 4,
+        "extraction": {
+          "code_candidates": 0,
+          "code_first_pass": 0,
+          "code_repaired": 0,
+          "n_reasoning_tasks": 5,
+          "n_qa_extracted": 48,
+          "n_qa_paraphrased": 22,
+          "n_code_verified": 0,
+          "n_raw_cont": 8,
+          "total_train_items": 83,
+          "n_generic_negatives": 16,
+          "n_auto_negatives": 24
+        },
+        "layer_logs": [
+          {
+            "layer": 19,
+            "mode": "oracle_hid",
+            "task_loss": 0.5117,
+            "cal": 0.00334,
+            "neg": 0.0105
+          },
+          {
+            "layer": 23,
+            "mode": "oracle_hid",
+            "task_loss": 0.3627,
+            "cal": 0.00137,
+            "neg": 0.00321
+          },
+          {
+            "layer": 27,
+            "mode": "oracle_hid",
+            "task_loss": 0.3344,
+            "cal": 0.00113,
+            "neg": 0.0023
+          },
+          {
+            "layer": 31,
+            "mode": "readout_ce",
+            "task_loss": 0.0616,
+            "cal": 0.00405,
+            "neg": 0.03294
+          }
+        ],
+        "elapsed_sec": 901.37,
+        "adapter_sha256": "e051f93a8455e97235676820b0d481150134709513d6b626d200e5c4f484d6ff",
+        "checkpoint": "oracle_large_060d822ffdd1_19_23_27_31_oracle_smoke|v2_5bf25e2620b515a57eef.pt",
+        "extraction_version": "oracle_smoke|v2"
+      },
+      "activation_overhead_mib": 1641.83,
+      "wall_time_sec": 901.53
     }
   }
 }

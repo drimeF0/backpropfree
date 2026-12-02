@@ -1,6 +1,6 @@
 # Breadth research notebook
 
-Updated 2026-12-02 12:04 UTC. Micro-LoRA and Doc-to-LoRA sprints exited.
+Updated 2026-12-02 12:24 UTC. Spectral NES sprint exited.
 
 Repo baseline at `5c20c2b`. Kaggle has two Tesla T4 GPUs with 15,360 MiB each.
 The benchmark integrity check verified oracle execution and the recorded split checks.
@@ -16,7 +16,7 @@ Ranking uses the mean matched primary gain. It adds one quarter of the changes i
 |---|---|---|---:|---:|---|---|---:|---:|---|
 | 1 | Subspace MeZO | Paired forward finite differences over fixed rank-4 attention factors | 0.0 | 0.2222 | 0.3333 / 0.1667 | 0.96 / 0.96 | 0.001309 | 1.0 | 12706.2 / 10613.2 |
 | 2 | Micro-LoRA bank | Section-specific rank-2 edits with a calibrated top-1 cosine gate | 0.0 | 0.1111 | 0.3333 / 0.1667 | 0.96 / 0.96 | 0.0 | 1.0 | 10916.1 |
-| 3 | Spectral NES | Evolution strategies on spectral coefficients with executable reward and KL | — | — | — / — | — / — | — | — | — |
+| 3 | Spectral NES | Evolution strategies on spectral coefficients with executable reward and KL | 0.0 | 0.2222 | 0.3333 / 0.1667 | 0.96 / 0.96 | 0.0 | 1.0 | 10931.3 / 10810.5 |
 | 4 | Associative memory | Compressed document states injected through gated cross-attention | 0.0 | 0.2222 | 0.3333 / 0.1667 | 0.96 / 0.96 | 0.0 | 1.0 | 10920.1 |
 | 5 | Doc-to-LoRA | Generic meta-training and one document-encoder pass per compilation | 0.0 | 0.2222 | 0.1667 / 0.1667 | 0.96 / 0.96 | 0.100381 | 0.9833 | 11052.8 |
 | 6 | Context ridge | Low-rank context distillation with a matched FP16 and int8 comparison | — | — | — / — | — / — | — | — | — |
@@ -29,6 +29,10 @@ Ranking uses the mean matched primary gain. It adds one quarter of the changes i
   The gate activated on 26/125 routed examples.
 - Micro-LoRA bank, 8bit bio_logic. Primary 0.1111, change -0.1111. Synthesis 12.54 s.
   The gate activated on 44/160 routed examples.
+- Spectral NES, 8bit code_api. Primary 0.0000, change +0.0000. Synthesis 298.30 s.
+  Training reward moved from 0.333 to 0.333.
+- Spectral NES, 8bit bio_logic. Primary 0.2222, change +0.0000. Synthesis 255.02 s.
+  Training reward moved from 0.333 to 0.333.
 - Associative memory, 8bit code_api. Primary 0.0000, change +0.0000. Synthesis 4.19 s.
   The gate activated on 25/125 routed examples.
 - Associative memory, 8bit bio_logic. Primary 0.2222, change +0.0000. Synthesis 2.48 s.
@@ -57,6 +61,8 @@ Ranking uses the mean matched primary gain. It adds one quarter of the changes i
 | diagnostic | doc_to_lora | 8bit | 42 | code_api | 0.0 | — | 0.1667 | 0.96 | 0.077293 | 0.9833 | 353.44 |
 | diagnostic | routed_micro_lora | 8bit | 42 | bio_logic | 0.1111 | 0.0 | 0.1667 | 0.96 | 0.0 | 1.0 | 306.0 |
 | diagnostic | doc_to_lora | 8bit | 42 | bio_logic | 0.2222 | 0.0 | 0.1667 | 0.96 | 0.100381 | 0.9833 | 299.44 |
+| diagnostic | spectral_nes | 8bit | 42 | code_api | 0.0 | — | 0.3333 | 0.96 | 0.0 | 1.0 | 549.4 |
+| diagnostic | spectral_nes | 8bit | 42 | bio_logic | 0.2222 | 0.0 | 0.1667 | 0.96 | 0.0 | 1.0 | 530.1 |
 
 ## Run notes
 
@@ -65,7 +71,8 @@ Ranking uses the mean matched primary gain. It adds one quarter of the changes i
 
 ## Diagnostic ranking
 
-1. Associative memory, utility +0.0000, primary delta +0.0000.
-2. Subspace MeZO, utility -0.0001, primary delta +0.0000.
-3. Doc-to-LoRA, utility -0.0339, primary delta +0.0000.
-4. Micro-LoRA bank, utility -0.0556, primary delta -0.0556.
+1. Spectral NES, utility +0.0000, primary delta +0.0000.
+2. Associative memory, utility +0.0000, primary delta +0.0000.
+3. Subspace MeZO, utility -0.0001, primary delta +0.0000.
+4. Doc-to-LoRA, utility -0.0339, primary delta +0.0000.
+5. Micro-LoRA bank, utility -0.0556, primary delta -0.0556.

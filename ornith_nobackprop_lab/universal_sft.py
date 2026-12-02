@@ -11,6 +11,7 @@ Strict Anti-Reward-Hacking Compliance:
 from __future__ import annotations
 
 import hashlib
+import re
 import json
 import math
 import time
@@ -39,7 +40,9 @@ from unified_model_utils import (
     slice_pe,
     step_layer_unified,
 )
-from universal_eval import SYS_CODE, SYS_COT, SYS_QA, batched_greedy_generate, compute_conditional_logps, is_refusal_output, safe_linalg_svd, safe_svd_lowrank
+from universal_eval import SYS_CODE, SYS_COT, SYS_QA, batched_greedy_generate, compute_conditional_logps, safe_linalg_svd, safe_svd_lowrank
+
+from universal_sandbox import check_generated_exercise, extract_python_code, run_code_in_sandbox, strip_thinking
 
 LAB_DIR = Path(__file__).resolve().parent
 
@@ -61,24 +64,119 @@ _EXTRACT_QA_USER = (
 )
 
 _EXTRACT_TASK_SYS = "You are a meticulous instructor writing grounded practice exercises strictly from a reference passage."
-_EXTRACT_TASK_USER = (
-    "Based ONLY on the entities, rules, numbers, functions, methods, or constants explicitly shown in the excerpt below, "
-    "write 1 complete, self-contained exercise naming the exact entities or API symbols from the excerpt, followed by its exact solution.\n"
-    "- Whenever the excerpt documents Python classes, functions, methods, parameters, or exceptions, write a Python implementation prompt asking for a helper function `def ...` that calls those exact APIs with proper argument order, lifecycle setup/cleanup, and a complete working ```python block.\n"
-    "- Otherwise write a multi-step factual or arithmetic deduction question ending with 'Final Answer: <short answer>'.\n"
-    "Format strictly as:\n"
-    "TASK: <exercise explicitly naming items from the excerpt>\n"
-    "SOLUTION: <exact complete solution>\n\n"
-    "Excerpt:\n{chunk}"
-)
+EXTRACTION_VERSION = "repl2|v6"
+_REASONING_TASK = """Write one standalone question requiring a deduction from at least two
+distinct facts. Name the relevant subject so someone who knows this material can answer
+without seeing the passage. Do not put the supporting facts or answer in the question.
+Give the intermediate facts and the operation linking them in 1-3 sentences, followed by
+a separate line Final Answer: <short value>. Use exactly TASK: and SOLUTION: as headings."""
+_CODE_TASK = """Create one short standalone programming exercise from the documentation.
+The TASK must specify a named helper function, inputs and observable return value.
+The SOLUTION must implement it by actually importing and using {module}. Take input
+arguments, combine documented operations, and return a checkable result. Use only
+the documented module and builtins. Use a concise function of 3-8 lines, without docstrings or examples inside the function. In TEST use
+top-level assert helper(concrete_arguments) == expected_literal with the documented
+result. Use two different inputs when possible. Never derive the expected value by
+running the solution. Output exactly the following three sections, with closed fences:
+TASK: <specification naming the module and helper>
+SOLUTION:
+```python
+<imports and one function>
+```
+TEST:
+```python
+<assertions>
+```"""
 
-_FULL_DOC_TASK_USER = (
-    "Read the ENTIRE reference document below carefully. Write 2 comprehensive, realistic end-to-end exercises that integrate facts, rules, or API calls across DIFFERENT sections of the document.\n"
-    "- If the document specifies a Python library/API, write realistic function specifications `def ...` that combine initialization, lifecycle setup, batch/query/aggregation operations, edge cases/exceptions, and cleanup using the EXACT classes, keyword names, defaults, and constants from the document, with complete runnable ```python solutions.\n"
-    "- Otherwise write multi-hop analytical/numerical deduction tasks combining facts across separate paragraphs, with concise step-by-step solutions ending with 'Final Answer: <short answer>'.\n"
-    "Separate the 2 exercises with --- using:\nTASK: <prompt>\nSOLUTION: <complete solution>\n\n"
-    "Full Reference Document:\n{doc}"
-)
+
+def _instructor_prompt(tokenizer, instruction, passage):
+    return apply_chat_safe(tokenizer, [
+        {"role": "system", "content": _EXTRACT_TASK_SYS},
+        {"role": "user", "content": f"Reference document:\n{passage}\n\n{instruction}"},
+    ], add_generation_prompt=True, enable_thinking=False)
+
+
+def _exercise_sections(raw):
+    match = re.search(
+        r"^\s*TASK:\s*(.+?)^\s*SOLUTION:\s*```(?:python|py)?\s*\n(.*?)^\s*```"
+        r"\s*TEST:\s*```(?:python|py)?\s*\n(.*?)^\s*```",
+        re.sub(r"(?im)^\s*\*\*(TASK|SOLUTION|TEST):\*\*", r"\1:", strip_thinking(raw)), re.I | re.S | re.M,
+    )
+    return tuple(x.strip() for x in match.groups()) if match else None
+
+
+@torch.no_grad()
+def _verified_exercises(model, tokenizer, doc, chunks, device, module, source, stats):
+    focuses = [f"Focus on the excerpt below. Use the full reference for required setup.\n{c}"
+               for c in chunks]
+    focuses += [
+        f"Integrate sections to cover {focus}." for focus in (
+            "a minimal common use case", "two related operations on a fresh object",
+            "a state transition", "an operation on user-supplied inputs",
+            "a documented boundary case", "a complete initialization-to-result workflow",
+        )
+    ]
+    instruction = _CODE_TASK.format(module=module)
+    pending = [(_instructor_prompt(tokenizer, focus + "\n" + instruction, doc), None) for focus in focuses]
+    items, seen = [], set()
+    stats["code_candidates"] = len(pending)
+    for attempt in range(3):
+        if not pending:
+            break
+        raws = batched_greedy_generate(model, tokenizer, [pr for pr, _ in pending], device,
+                                       batch_size=2, max_new_tokens=384 if attempt == 0 else 320,
+                                       max_input_length=3400)
+        failures = []
+        for (_, locked), raw in zip(pending, raws):
+            if locked:
+                task, tests, name = locked
+                code = extract_python_code(raw, expected_fn=name)
+                parsed = (task, code, tests)
+            else:
+                parsed = _exercise_sections(raw)
+            error = "Return three complete sections with one fenced function and one fenced test."
+            kind = "format"
+            if parsed:
+                task, code, tests = parsed
+                name, error = check_generated_exercise(code, tests, module)
+                kind = "structure"
+                if name:
+                    locked = (task, tests, name)
+                    result = run_code_in_sandbox(code, tests, expected_fn=name,
+                                                 mock_module_name=module, mock_module_source=source,
+                                                 generated_exercise=True)
+                    if result.passed:
+                        if task.casefold() not in seen and code not in seen:
+                            items.append({"sys": SYS_CODE, "user": task,
+                                          "target": f"```python\n{code}\n```", "mode": "task"})
+                            seen.update((task.casefold(), code))
+                            stats["code_repaired" if attempt else "code_first_pass"] += 1
+                        continue
+                    error, kind = result.message, result.error_type
+            stats["failed_" + kind] = stats.get("failed_" + kind, 0) + 1
+            if attempt < 2:
+                if locked:
+                    task, tests, name = locked
+                    fix = (f"Correct the function {name} to implement this specification: {task}\n"
+                           f"The fixed unit tests are:\n{tests}\nPrevious implementation:\n{code}\n"
+                           f"REPL diagnostic: {error}\nReturn ONLY the corrected imports and helper in a python fence.")
+                else:
+                    fix = (f"{instruction}\nPrevious attempt:\n{raw}\nREPL diagnostic: {error}\n"
+                           "Return a concise corrected exercise, solution and assertions.")
+                failures.append((_instructor_prompt(tokenizer, fix, doc), locked))
+        print(f"  [REPL round {attempt}] kept={len(items)} remaining={len(failures)} counts={stats}", flush=True)
+        pending = failures
+    return items
+
+
+def _clean_derivation(solution):
+    lines = [line.strip().replace("**", "") for line in strip_thinking(solution).splitlines() if line.strip()]
+    if len(lines) < 2 or not lines[-1].lower().startswith("final answer:"):
+        return ""
+    final = lines[-1].split(":", 1)[1].strip()
+    if not final or len(final.split()) > 12 or any("final answer:" in line.lower() for line in lines[:-1]):
+        return ""
+    return "\n".join(lines[:-1] + ["Final Answer: " + final])
 
 
 def _split_short_windows(doc_text: str, max_chars: int = 480) -> List[str]:
@@ -337,11 +435,15 @@ def self_extract_from_document(
     refine_in_context: bool = True,
     include_raw_continuations: bool = True,
     use_cache: bool = True,
+    mock_module_name: Optional[str] = None,
+    mock_module_source: Optional[str] = None,
 ) -> Tuple[List[Dict[str, str]], Dict[str, int]]:
     """Extract & likelihood-verify training pairs across the entire document using ONLY frozen model in no_grad()."""
-    doc_hash = hashlib.sha256(doc_text.encode("utf-8")).hexdigest()[:16]
+    if mock_module_source is not None and not mock_module_name:
+        raise ValueError("A mock module name is required with its source")
+    doc_hash = _fingerprint([spec.model_id, doc_text, mock_module_name, mock_module_source])
     cache_path = LAB_DIR / f"extraction_cache_{spec.scale}.json"
-    cache_key = f"{doc_hash}|ref={int(refine_in_context)}|raw={int(include_raw_continuations)}|v4"
+    cache_key = f"{doc_hash}|ref={int(refine_in_context)}|raw={int(include_raw_continuations)}|{EXTRACTION_VERSION}"
     if use_cache and cache_path.exists():
         try:
             cache_obj = json.loads(cache_path.read_text(encoding="utf-8"))
@@ -365,69 +467,40 @@ def self_extract_from_document(
         )
         for c in qa_chunks
     ]
-    task_prompts = [
-        apply_chat_safe(
-            tokenizer,
-            [{"role": "system", "content": _EXTRACT_TASK_SYS}, {"role": "user", "content": _EXTRACT_TASK_USER.format(chunk=c)}],
-            add_generation_prompt=True,
-            enable_thinking=False,
-        )
-        for c in task_chunks
-    ]
-
-    ext_bs = 6 if spec.scale == "large" else 10
-    qa_raws = batched_greedy_generate(model, tokenizer, qa_prompts, device, batch_size=min(len(qa_prompts), ext_bs), max_new_tokens=140)
-    task_raws = batched_greedy_generate(model, tokenizer, task_prompts, device, batch_size=min(len(task_prompts), ext_bs), max_new_tokens=220)
-
-    full_tasks_parsed: List[Tuple[str, str, str]] = []
-    if spec.scale == "large":
-        fd_prompts = [
-            apply_chat_safe(
-                tokenizer,
-                [{"role": "system", "content": _EXTRACT_TASK_SYS}, {"role": "user", "content": _FULL_DOC_TASK_USER.format(doc=doc_text)}],
-                add_generation_prompt=True,
-                enable_thinking=False,
-            ),
-            apply_chat_safe(
-                tokenizer,
-                [{"role": "system", "content": _EXTRACT_TASK_SYS}, {"role": "user", "content": _FULL_DOC_TASK_USER.format(doc=doc_text) + "\nFocus especially on error handling, edge-case rules, keyword defaults, or multi-step interactions not covered earlier."}],
-                add_generation_prompt=True,
-                enable_thinking=False,
-            ),
-        ]
-        fd_raws = batched_greedy_generate(model, tokenizer, fd_prompts, device, batch_size=2, max_new_tokens=360, max_input_length=2600)
-        for raw in fd_raws:
-            for t, s in _parse_self_extracted_tasks(raw):
-                if not is_refusal_output(s) and _token_overlap_score(doc_text, t + "\n" + s) >= 2:
-                    full_tasks_parsed.append((doc_text, t, s))
-
+    qa_raws = batched_greedy_generate(model, tokenizer, qa_prompts, device, batch_size=4, max_new_tokens=160)
+    code_stats = {"code_candidates": 0, "code_first_pass": 0, "code_repaired": 0}
+    verified_code = []
+    task_inputs = []
+    if mock_module_source is not None:
+        verified_code = _verified_exercises(model, tokenizer, doc_text, task_chunks, device,
+                                            mock_module_name, mock_module_source, code_stats)
+    else:
+        task_inputs = [(c, "Combine related facts within this excerpt.") for c in task_chunks]
+        for focus in ("identify a shared connection", "derive a quantity or time interval",
+                      "trace a relationship through an intermediate entity", "compare two chains of events"):
+            task_inputs.append((doc_text, f"Use distinct sections to {focus}."))
+    task_prompts = [_instructor_prompt(tokenizer, _REASONING_TASK + "\n" + focus, c)
+                    for c, focus in task_inputs]
+    task_raws = batched_greedy_generate(model, tokenizer, task_prompts, device, batch_size=2,
+                                        max_new_tokens=180, max_input_length=3000)
     seen_q = set()
     qa_buckets: List[List[Tuple[int, str, str, str]]] = []
     for ci, (c, raw) in enumerate(zip(qa_chunks, qa_raws)):
         b_list: List[Tuple[int, str, str, str]] = []
         for q, a in _parse_self_extracted_qa(raw):
             qn = q.lower()
-            if qn not in seen_q and not is_refusal_output(a):
+            if qn not in seen_q:
                 seen_q.add(qn)
                 b_list.append((ci, c, q, a))
         qa_buckets.append(b_list)
     cand_qas = _round_robin_select(qa_buckets, cap=60)
 
-    task_buckets: List[List[Tuple[int, str, str, str]]] = []
-    for ti, (c, raw) in enumerate(zip(task_chunks, task_raws)):
-        t_list: List[Tuple[int, str, str, str]] = []
-        for t, s in _parse_self_extracted_tasks(raw):
-            tn = t.lower()
-            if tn not in seen_q and not is_refusal_output(s) and _token_overlap_score(c, t + "\n" + s) >= 1:
-                seen_q.add(tn)
-                t_list.append((ti, c, t, s))
-        task_buckets.append(t_list)
-    cand_tasks = _round_robin_select(task_buckets, cap=6)
-    for fi, (c_full, t, s) in enumerate(full_tasks_parsed[:4]):
-        tn = t.lower()
-        if tn not in seen_q:
-            seen_q.add(tn)
-            cand_tasks.append((100 + fi, c_full, t, s))
+    cand_tasks = []
+    for ti, ((context, _), raw) in enumerate(zip(task_inputs, task_raws)):
+        for task, answer in _parse_self_extracted_tasks(raw.replace("**", ""))[:1]:
+            if task.lower() not in seen_q:
+                cand_tasks.append((ti, context, task, answer))
+                seen_q.add(task.lower())
 
     # Step 2: Concise in-context refinement + Bayesian likelihood-gain filter (zero domain regex)
     refined_qas: List[Tuple[int, str, str, str]] = []
@@ -449,7 +522,7 @@ def self_extract_from_document(
         for (ci, c, q, a_orig), a_ref in zip(cand_qas, ref_ans):
             a_r = a_ref.splitlines()[0].strip().rstrip(".") if a_ref else ""
             a_o = a_orig.splitlines()[0].strip().rstrip(".") if a_orig else ""
-            ans = a_r if (a_r and not is_refusal_output(a_r) and len(a_r) <= 64) else a_o
+            ans = a_r if (a_r and len(a_r) <= 64) else a_o
             ans_low = ans.lower()
             if not ans or len(ans) > 72 or len(ans.split()) > 7 or "answer:" in ans_low or "question:" in ans_low:
                 continue
@@ -506,57 +579,30 @@ def self_extract_from_document(
         para_gens = batched_greedy_generate(model, tokenizer, para_prompts, device, batch_size=8 if spec.scale == "large" else 10, max_new_tokens=36)
         for (_, _, q_orig, ans), qp in zip(para_src, para_gens):
             qp_c = qp.splitlines()[0].strip() if qp else ""
-            if 12 <= len(qp_c) <= 180 and qp_c.lower() != q_orig.lower() and qp_c.lower() not in seen_q and not is_refusal_output(qp_c):
+            if 12 <= len(qp_c) <= 180 and qp_c.lower() != q_orig.lower() and qp_c.lower() not in seen_q:
                 if ans.lower() not in qp_c.lower() or len(ans) < 6:
                     seen_q.add(qp_c.lower())
                     items.append({"sys": SYS_QA, "user": qp_c, "target": ans, "mode": "qa"})
                     n_para += 1
 
-    # Step 4: Verify Tasks strictly via contextual likelihood gain & word overlap (skip redundant t_ans regen on large!)
-    refined_tasks: List[Tuple[str, str, str, str]] = []
-    if refine_in_context and cand_tasks and spec.scale == "small":
-        t_prompts, t_sys_list = [], []
-        for _, c, t, s_orig in cand_tasks:
-            is_code = ("```" in s_orig) or ("def " in s_orig) or ("import " in s_orig)
-            sys_m = SYS_CODE if is_code else SYS_COT
-            t_sys_list.append(sys_m)
-            t_prompts.append(
-                apply_chat_safe(
-                    tokenizer,
-                    [{"role": "system", "content": sys_m}, {"role": "user", "content": f"Reference Document:\n{c}\n\n{t}"}],
-                    add_generation_prompt=True,
-                    enable_thinking=False,
-                )
-            )
-        t_ans = batched_greedy_generate(model, tokenizer, t_prompts, device, batch_size=6, max_new_tokens=200)
-        for (_, c, t, s_orig), sys_m, s_ref in zip(cand_tasks, t_sys_list, t_ans):
-            sol = s_ref if (s_ref and not is_refusal_output(s_ref)) else s_orig
-            if _token_overlap_score(c, t + "\n" + sol) >= 1:
-                refined_tasks.append((c, t, sol, sys_m))
-    else:
-        for _, c, t, s_orig in cand_tasks:
-            is_code = ("```" in s_orig) or ("def " in s_orig) or ("import " in s_orig)
-            refined_tasks.append((c, t, s_orig, SYS_CODE if is_code else SYS_COT))
-
-    n_tasks_kept = 0
-    if refined_tasks:
-        lp_bs = 2 if spec.scale == "large" else 6
-        ctx_tp = [
-            apply_chat_safe(tokenizer, [{"role": "system", "content": sm}, {"role": "user", "content": f"Reference Document:\n{c}\n\n{t}"}], add_generation_prompt=True, enable_thinking=False)
-            for c, t, _, sm in refined_tasks
-        ]
-        noc_tp = [
-            apply_chat_safe(tokenizer, [{"role": "system", "content": sm}, {"role": "user", "content": t}], add_generation_prompt=True, enable_thinking=False)
-            for _, t, _, sm in refined_tasks
-        ]
-        sol_l = [s for _, _, s, _ in refined_tasks]
-        lc_t = compute_conditional_logps(model, tokenizer, ctx_tp, sol_l, device, batch_size=lp_bs, max_length=2500)
-        ln_t = compute_conditional_logps(model, tokenizer, noc_tp, sol_l, device, batch_size=lp_bs, max_length=512)
-        for (_, t, sol, sm), lc, ln in zip(refined_tasks, lc_t, ln_t):
-            nt = max(len(tokenizer.encode(sol, add_special_tokens=False)), 1)
-            if (lc - ln) / float(nt) >= 0.12:
-                items.append({"sys": sm, "user": t, "target": sol, "mode": "task"})
-                n_tasks_kept += 1
+    items.extend(verified_code)
+    refined = [sol for _, _, _, sol in cand_tasks]
+    if refine_in_context and cand_tasks:
+        prompts = [apply_chat_safe(tokenizer, [
+            {"role": "system", "content": SYS_COT},
+            {"role": "user", "content": f"Reference document:\n{doc_text}\n\n{task}\n"
+                                        "Show the two supporting facts and their connection. "
+                                        "End on a separate line with Final Answer: <short value>."},
+        ], add_generation_prompt=True, enable_thinking=False) for _, _, task, _ in cand_tasks]
+        refined = batched_greedy_generate(model, tokenizer, prompts, device, batch_size=2,
+                                          max_new_tokens=160, max_input_length=3000)
+    reasoning_count = 0
+    for (_, context, task, original), revised in zip(cand_tasks, refined):
+        target = _clean_derivation(revised) or _clean_derivation(original)
+        if target and _token_overlap_score(context, task + " " + target) >= 2:
+            items.append({"sys": SYS_COT, "user": task, "target": target, "mode": "task"})
+            reasoning_count += 1
+    n_tasks_kept = len(verified_code) + reasoning_count
 
     n_raw = 0
     if include_raw_continuations or len(items) < 8:
@@ -566,6 +612,8 @@ def self_extract_from_document(
         items.extend(raw_pairs)
 
     stats = {
+        **code_stats,
+        "n_reasoning_tasks": reasoning_count,
         "n_qa_chunks": len(qa_chunks),
         "n_task_chunks": len(task_chunks),
         "n_qa_extracted": len(verified_qas),
@@ -574,6 +622,7 @@ def self_extract_from_document(
         "n_raw_cont": n_raw,
         "total_train_items": len(items),
     }
+    print(f"  [document extraction] {stats}", flush=True)
     if use_cache and items:
         try:
             cache_obj = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
@@ -733,6 +782,81 @@ def compute_skip_residual(
 # 3. Universal O(1)-Depth Detached Null-Space SFT (<= 4 Loss Terms)
 # ---------------------------------------------------------------------------
 
+def _fingerprint(values):
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()[:20]
+
+
+def _words(text):
+    return re.findall(r"\w+", text.casefold())
+
+
+def _contains_phrase(text, phrase):
+    tokens, wanted = _words(text), _words(phrase)
+    return bool(wanted) and any(tokens[i:i+len(wanted)] == wanted for i in range(len(tokens)))
+
+
+@torch.no_grad()
+def _auto_negative_prompts(model, tokenizer, items, device):
+    sources = _evenly_stride([x for x in items if x["mode"] == "qa"], 24)
+    accepted, seen = [], set()
+    for round_no in range(2):
+        if not sources or len(accepted) >= 24:
+            break
+        direction = ("a well-known real subject" if round_no == 0 else "an unrelated fictional subject")
+        prompts = [_instructor_prompt(tokenizer,
+            f"Rewrite this question about {direction} so the correct answer changes. Keep its template. "
+            "First copy the subject exactly as it appears in the question, then give the replacement. "
+            "Choose a different subject of the appropriate kind. Output exactly three lines.\n"
+            "OLD: original substring\nNEW: replacement substring\nQ: rewritten question",
+            f"Original question: {x['user']}\nOriginal answer: {x['target']}") for x in sources]
+        if round_no:
+            prompts = [_instructor_prompt(tokenizer,
+                "Rewrite the question by replacing ONLY the exact named subject with a different, unrelated "
+                "fictional or real subject. The correct answer must change. Copy all other words exactly. "
+                "Return just the new question, on a single line.",
+                f"Question: {src['user']}\nAnswer: {src['target']}") for src in sources]
+        raws = batched_greedy_generate(model, tokenizer, prompts, device, batch_size=6, max_new_tokens=96)
+        candidates = []
+        for src, raw in zip(sources, raws):
+            fields = {k.upper().strip(): v.strip().strip('`"') for line in raw.replace("**", "").splitlines()
+                      for k, sep, v in [line.partition(":")] if sep}
+            old, new, q = (fields.get(k, "") for k in ("OLD", "NEW", "Q"))
+            if round_no:
+                q = next((line.strip().strip('"') for line in raw.splitlines() if line.strip().strip('"').endswith("?")), "")
+                before, after = _words(src["user"]), _words(q)
+                left = 0
+                while left < min(len(before), len(after)) and before[left] == after[left]:
+                    left += 1
+                right = 0
+                while right < min(len(before), len(after)) - left and before[-right-1] == after[-right-1]:
+                    right += 1
+                if left + right < max(3, len(before) // 2):
+                    continue
+                old = " ".join(before[left:len(before)-right])
+                new = " ".join(after[left:len(after)-right])
+                if not 1 <= len(old.split()) <= 8 or not 1 <= len(new.split()) <= 8:
+                    continue
+            if not (_contains_phrase(src["user"], old) and new and not _contains_phrase(src["user"], new)):
+                continue
+            # The teacher supplies the edit itself. Apply its literal substitution if the
+            # free-form restatement omitted the new name or repeated the original one.
+            if not _contains_phrase(q, new) or _contains_phrase(q, old):
+                q = re.sub(re.escape(old), lambda _: new, src["user"], flags=re.I)
+            if (not _contains_phrase(q, new) or _contains_phrase(q, old)
+                    or _contains_phrase(q, src["target"]) or not q.endswith("?") or q.casefold() in seen):
+                continue
+            seen.add(q.casefold())
+            prompt = apply_chat_safe(tokenizer, [{"role": "system", "content": SYS_QA},
+                {"role": "user", "content": q}], add_generation_prompt=True, enable_thinking=False)
+            candidates.append((prompt, old, src["target"]))
+        answers = batched_greedy_generate(model, tokenizer, [x[0] for x in candidates], device,
+                                          batch_size=6, max_new_tokens=16)
+        for (prompt, old, target), answer in zip(candidates, answers):
+            if answer.strip() and not _contains_phrase(answer, old) and not _contains_phrase(answer, target):
+                accepted.append((prompt, answer))
+    return accepted[:24]
+
+
 def _sft_ckpt_path(spec: ModelSpec, doc_text: str, target_layers: List[int], tag: str = "") -> Path:
     doc_h = hashlib.sha256(doc_text.encode("utf-8")).hexdigest()[:12]
     l_tag = "_".join(str(x) for x in sorted(target_layers))
@@ -758,11 +882,13 @@ def synthesize_universal_o1_sft(
     include_raw_continuations: bool = True,
     steps_per_layer: Optional[int] = None,
     lambda_cal_kl: float = 3.0,
-    lambda_neg_kl: float = 3.5,
+    lambda_neg_kl: float = 5.0,
     lambda_reg: float = 0.0025,
     use_sft_cache: bool = False,
     save_sft_cache: bool = False,
     long_raw_windows: int = 0,
+    mock_module_name: Optional[str] = None,
+    mock_module_source: Optional[str] = None,
 ) -> Tuple[UnifiedTransferManager, Dict[str, object]]:
     """Universal 1-Layer Detached Null-Space SFT with <= 4 loss terms & zero benchmark hacks."""
     t0 = time.perf_counter()
@@ -770,7 +896,11 @@ def synthesize_universal_o1_sft(
     n_layers = len(layers)
     target_layers = sorted(set(int(l) for l in target_layers))
 
-    ckpt_tag = f"lr{long_raw_windows}" if long_raw_windows else ""
+    ckpt_tag = EXTRACTION_VERSION + "_" + _fingerprint([
+        spec.model_id, mock_module_name, mock_module_source, cal_texts, r, lora_alpha, alpha_null,
+        n_null_rank, refine_in_context, include_raw_continuations, steps_per_layer,
+        lambda_cal_kl, lambda_neg_kl, lambda_reg, long_raw_windows, torch.initial_seed(),
+    ])
     ckpt_file = _sft_ckpt_path(spec, doc_text, target_layers, tag=ckpt_tag)
     if use_sft_cache and ckpt_file.exists():
         mgr = UnifiedTransferManager(model, target_layers=target_layers, r=r, lora_alpha=lora_alpha)
@@ -807,6 +937,7 @@ def synthesize_universal_o1_sft(
             device,
             refine_in_context=refine_in_context,
             include_raw_continuations=include_raw_continuations,
+            mock_module_name=mock_module_name, mock_module_source=mock_module_source,
         )
         if long_raw_windows > 0:
             train_items = [it for it in train_items if it.get("mode") != "raw_cont"]
@@ -825,20 +956,33 @@ def synthesize_universal_o1_sft(
         cal_lens = cal_enc.attention_mask.sum(dim=1).tolist()
         cal_pos = [[max(0, min(L - 1, int(k * L / 5))) for k in range(1, 5)] for L in cal_lens]
 
-        neg_prompt_strs = _extract_generic_neg_prompts_from_smoltalk(cal_texts[40:], tokenizer, max_n=28)
-        if not neg_prompt_strs:
-            neg_prompt_strs = [apply_chat_safe(tokenizer, [{"role": "user", "content": "Explain photosynthesis briefly."}], add_generation_prompt=True, enable_thinking=False)]
         tokenizer.padding_side = prev_side
-        neg_gens = batched_greedy_generate(model, tokenizer, neg_prompt_strs, device, batch_size=gen_bs, max_new_tokens=16)
+        generic = _extract_generic_neg_prompts_from_smoltalk(cal_texts[40:], tokenizer, max_n=16)
+        auto = _auto_negative_prompts(model, tokenizer, train_items, device)
+        generic_answers = batched_greedy_generate(model, tokenizer, generic, device,
+                                                 batch_size=gen_bs, max_new_tokens=16)
+        negatives = list(zip(generic, generic_answers)) + auto
+        if not negatives:
+            raise ValueError("Negative KL requires smol-smoltalk queries or verified question rewrites")
+        ext_stats = {**ext_stats, "n_generic_negatives": len(generic), "n_auto_negatives": len(auto)}
+        print(f"  [SFT extraction] {ext_stats}", flush=True)
 
         pad_id = int(tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id)
         neg_seqs, neg_pos = [], []
-        for p_str, gen_str in zip(neg_prompt_strs, neg_gens):
+        for p_str, gen_str in negatives:
             p_ids = tokenizer.encode(p_str, add_special_tokens=False)
             g_ids = tokenizer.encode(gen_str, add_special_tokens=False) or [int(tokenizer.eos_token_id)]
             g_ids = g_ids[:16]
             neg_seqs.append(p_ids + g_ids)
             neg_pos.append(list(range(len(p_ids) - 1, len(p_ids) - 1 + len(g_ids))))
+        # Average within each query first, then give each available source half
+        # of the negative KL. Short factual answers receive their full query weight.
+        pools = [len(generic), len(auto)]
+        pool_count = sum(count > 0 for count in pools)
+        query_weights = [1.0 / (pool_count * count) for count in pools for _ in range(count)]
+        negative_weights = torch.tensor(
+            [w / len(pos) for w, pos in zip(query_weights, neg_pos) for _ in pos],
+            dtype=torch.float32, device=device)
         max_nl = max(len(s) for s in neg_seqs)
         neg_ids = torch.full((len(neg_seqs), max_nl), pad_id, dtype=torch.long, device=device)
         neg_mask = torch.zeros((len(neg_seqs), max_nl), dtype=torch.long, device=device)
@@ -879,9 +1023,8 @@ def synthesize_universal_o1_sft(
     lr_b = 2.8e-3 * ((4096.0 / float(d_model)) ** 0.25)
     m_stu = max(int(tgt_tok_ids.shape[0]), 1)
     m_cal = max(sum(len(p) for p in cal_pos), 1)
-    m_neg = max(sum(len(p) for p in neg_pos), 1)
-    opt_chunk = 4 if is_large else 6
-    kl_opt_chunk = 8 if is_large else 10
+    opt_chunk = 1 if is_large else 6
+    kl_opt_chunk = 4 if is_large else 10
 
     layer_logs = []
     for idx_sched, l_idx in enumerate(target_layers):
@@ -914,7 +1057,6 @@ def synthesize_universal_o1_sft(
                         hr.remove()
 
             _capture_cal(H_cal_in, cm_cal, pe_cal, tp_cal, cal_mask_bool)
-            _capture_cal(H_neg_in, cm_neg, pe_neg, tp_neg, neg_mask_bool)
 
             v_by_sp: Dict[str, torch.Tensor] = {}
             c_by_sp: Dict[str, torch.Tensor] = {}
@@ -1014,7 +1156,8 @@ def synthesize_universal_o1_sft(
                     pts_n = gather_positions(out_n, neg_pos[ns0:ns1]) + skip_neg[nt0:nt1]
                     lp_n = F.log_softmax(lm_head(lm_norm(pts_n)).float(), dim=-1)
                     pn_sl = p_neg_store[nt0:nt1].to(device=device, dtype=torch.float32)
-                    l_neg = (pn_sl * (pn_sl.clamp(min=1e-12).log() - lp_n)).sum() / float(m_neg)
+                    per_token = (pn_sl * (pn_sl.clamp(min=1e-12).log() - lp_n)).sum(dim=-1)
+                    l_neg = (per_token * negative_weights[nt0:nt1]).sum()
                     (lambda_neg_kl * l_neg).backward()
                     neg_acc += float(l_neg.item())
                 del out_n, pts_n, lp_n, pn_sl, l_neg
@@ -1218,6 +1361,8 @@ def synthesize_zero_backprop_ridge_sft(
     r: int = 16,
     lora_alpha: float = 16.0,
     refine_in_context: bool = True,
+    mock_module_name: Optional[str] = None,
+    mock_module_source: Optional[str] = None,
 ) -> Tuple[UnifiedTransferManager, Dict[str, object]]:
     """Pure torch.no_grad() Self-Extraction + Analytical 2-Step Residual Null-Space Ridge LoRA (0 .backward())."""
     t0 = time.perf_counter()
@@ -1237,7 +1382,8 @@ def synthesize_zero_backprop_ridge_sft(
     fwd_bs = 4 if is_large else 12
 
     train_items, ext_stats = self_extract_from_document(
-        model, tokenizer, spec, doc_text, device, refine_in_context=refine_in_context, include_raw_continuations=True
+        model, tokenizer, spec, doc_text, device, refine_in_context=refine_in_context, include_raw_continuations=True,
+        mock_module_name=mock_module_name, mock_module_source=mock_module_source,
     )
     stu_ids, stu_mask, stu_pos, tgt_tok_ids = _tokenize_sft_items(tokenizer, train_items, device)
 

@@ -274,18 +274,18 @@ def synthesize_o1_resskip_dpo(
                 return h_ent, cm0, pe0, tp0, None
             h_fin = _chunked_step_range(model, target_layers[0], n_layers, h_ent, cm0, pe0, tp0, fwd_bs, mask_bool=m_b)
             pts = gather_positions(h_fin, pos_l)
-            lp_list = []
-            for s in range(0, pts.shape[0], 32):
-                e = min(pts.shape[0], s + 32)
-                lp_list.append(F.log_softmax(lm_head(lm_norm(pts[s:e])).float(), dim=-1))
-            lp_all = torch.cat(lp_list, dim=0)
-            tok_lp = lp_all[torch.arange(tgt_t.shape[0], device=device), tgt_t]
+            chunks = []
+            for start in range(0, pts.shape[0], 32):
+                stop = min(start + 32, pts.shape[0])
+                logits = lm_head(lm_norm(pts[start:stop])).float()
+                chunks.append(-F.cross_entropy(logits, tgt_t[start:stop], reduction="none"))
+            tok_lp = torch.cat(chunks)
             seq_lps = []
             off = 0
             for c in cnts:
                 seq_lps.append(float(tok_lp[off : off + c].sum().item()))
                 off += c
-            del h_fin, pts, lp_all
+            del h_fin, pts, tok_lp
             return h_ent, cm0, pe0, tp0, torch.tensor(seq_lps, dtype=torch.float32, device=device)
 
         H_w, cm_w, pe_w, tp_w, ref_w = _entry_and_logps(w_ids, w_msk, w_pos, w_tgt, w_cnt, True)
@@ -312,7 +312,7 @@ def synthesize_o1_resskip_dpo(
     m_cal = max(sum(len(p) for p in cal_pos), 1)
     m_w_toks = max(int(w_tgt.shape[0]), 1)
     n_pairs = len(pref_pairs)
-    pair_bs = 3 if is_large else 6
+    pair_bs = 1 if is_large else 6
     cal_bs = 8 if is_large else 12
 
     layer_logs = []

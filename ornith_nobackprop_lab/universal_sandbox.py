@@ -82,6 +82,89 @@ def extract_python_code(raw_output: str, expected_fn: Optional[str] = None) -> s
     return "\n".join(candidate_lines).strip()
 
 
+def check_generated_exercise(code: str, tests: str, module: str):
+    """Validate the two model-authored blocks before starting the REPL subprocess."""
+    try:
+        program, suite = ast.parse(code), ast.parse(tests)
+    except SyntaxError as err:
+        return None, str(err)
+    functions = [n for n in program.body if isinstance(n, ast.FunctionDef)]
+    imports = [n for n in ast.walk(program) if isinstance(n, (ast.Import, ast.ImportFrom))]
+    if len(functions) != 1 or not imports:
+        return None, "Define one helper and import the documented module."
+    name = functions[0].name
+    helpers = {"typing", "collections", "math", "itertools", "functools", "statistics", "operator"}
+    for node in imports:
+        modules = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module]
+        if any(m != module and m not in helpers for m in modules):
+            return None, "Use only the supplied module and Python builtins."
+    if any(not isinstance(n, (ast.FunctionDef, ast.Import, ast.ImportFrom)) for n in program.body):
+        return None, "Put executable solution statements inside the helper."
+    if not suite.body or any(not isinstance(n, (ast.Assign, ast.Assert)) for n in suite.body):
+        return None, "Use only fixture assignments and top-level assertions in TEST."
+    dependent = set()
+
+    def uses_result(expr):
+        return any(
+            isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name
+            or isinstance(n, ast.Name) and n.id in dependent
+            for n in ast.walk(expr)
+        )
+
+    for statement in suite.body:
+        if isinstance(statement, ast.Assign):
+            targets = [n.id for target in statement.targets for n in ast.walk(target) if isinstance(n, ast.Name)]
+            if name in targets:
+                return None, "Do not redefine the helper in the tests."
+            if uses_result(statement.value):
+                dependent.update(targets)
+            else:
+                dependent.difference_update(targets)
+            continue
+        expr = statement.test
+        if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and isinstance(expr.ops[0], (ast.Eq, ast.Is)):
+            if uses_result(expr.left) != uses_result(expr.comparators[0]):
+                return name, ""
+    return None, "Compare the helper result against an independent expected value."
+
+
+_ISOLATE = r"""
+import ctypes, errno, importlib, os, sys
+import collections, functools, itertools, math, operator, statistics, typing
+sys.path.insert(0, os.getcwd())
+module_path = importlib.import_module(sys.argv[1]).__file__
+with open("run_test.py", encoding="utf-8") as script:
+    program = compile(script.read(), "run_test.py", "exec")
+sec = ctypes.CDLL("libseccomp.so.2")
+sec.seccomp_init.restype = ctypes.c_void_p
+ctx = ctypes.c_void_p(sec.seccomp_init(0x00050000 | errno.EPERM))
+if not ctx:
+    raise RuntimeError("seccomp_init failed")
+for call in ("read", "write", "close", "exit", "exit_group", "brk", "mmap", "munmap",
+             "getcwd", "mremap", "madvise", "futex", "clock_gettime", "rt_sigreturn", "getpid",
+             "gettid", "sigaltstack", "rt_sigaction", "getrandom", "ioctl", "fstat", "lseek"):
+    number = sec.seccomp_syscall_resolve_name(call.encode())
+    if number >= 0 and sec.seccomp_rule_add(ctx, 0x7fff0000, number, 0):
+        raise RuntimeError("seccomp_rule_add failed")
+if sec.seccomp_load(ctx):
+    raise RuntimeError("seccomp_load failed")
+called = False
+def trace(frame, event, arg):
+    global called
+    if event == "call" and frame.f_code.co_filename == module_path:
+        called = True
+sys.setprofile(trace)
+print("__REPL_READY__", file=sys.stderr, flush=True)
+try:
+    exec(program, {"__name__": "__main__", "__file__": "run_test.py"})
+except SystemExit as error:
+    raise AssertionError("The generated exercise exited before verification") from error
+sys.setprofile(None)
+if not called:
+    raise AssertionError("The helper must call the documented module.")
+"""
+
+
 def run_code_in_sandbox(
     raw_output: str,
     test_code: str,
@@ -89,6 +172,7 @@ def run_code_in_sandbox(
     mock_module_name: Optional[str] = None,
     mock_module_source: Optional[str] = None,
     timeout_sec: float = 2.0,
+    generated_exercise: bool = False,
 ) -> SandboxResult:
     """Execute extracted Python code against assert unit tests in an isolated subprocess."""
     code = extract_python_code(raw_output, expected_fn=expected_fn)
@@ -97,6 +181,8 @@ def run_code_in_sandbox(
     if not _try_parse(code):
         return SandboxResult(False, "syntax", "Extracted code failed ast.parse", code)
 
+    if mock_module_name is not None and not mock_module_name.isidentifier():
+        raise ValueError("Expected a single Python module identifier")
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = Path(tmpdir)
         if mock_module_name and mock_module_source:
@@ -108,6 +194,7 @@ def run_code_in_sandbox(
             f"{code}\n\n"
             "# --- Unit Tests ---\n"
             f"{test_code}\n"
+            + ("print('__TESTS_FINISHED__')\n" if generated_exercise else "")
         )
         runner_path = tmp_path / "run_test.py"
         runner_path.write_text(runner_src, encoding="utf-8")
@@ -119,7 +206,8 @@ def run_code_in_sandbox(
         }
         try:
             proc = subprocess.run(
-                [sys.executable, "-s", str(runner_path)],
+                ([sys.executable, "-I", "-S", "-B", "-c", _ISOLATE, mock_module_name]
+                 if generated_exercise else [sys.executable, "-s", str(runner_path)]),
                 cwd=tmpdir,
                 env=safe_env,
                 capture_output=True,
@@ -129,7 +217,9 @@ def run_code_in_sandbox(
         except subprocess.TimeoutExpired:
             return SandboxResult(False, "timeout", f"Execution exceeded {timeout_sec}s timeout", code)
 
-        if proc.returncode == 0:
+        if generated_exercise and "__REPL_READY__" not in proc.stderr:
+            raise RuntimeError(f"Generated-exercise REPL setup failed: {proc.stderr[-300:]}")
+        if proc.returncode == 0 and (not generated_exercise or proc.stdout.rstrip().endswith("__TESTS_FINISHED__")):
             return SandboxResult(True, "ok", proc.stdout.strip(), code)
 
         err = (proc.stderr or proc.stdout or "").strip()

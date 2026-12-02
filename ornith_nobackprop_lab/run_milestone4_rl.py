@@ -1,6 +1,6 @@
 """Milestone 4 (Iters 14-20) Runner: O(1)-Depth & 0-Backprop Verifiable-Reward RL over SFT.
 
-Starts from Milestone 2 SFT-injected model (facts/API in weights), generates G=6 rollouts under no_grad(),
+Starts from Milestone 2 SFT-injected model (facts/API in weights), generates G=8 rollouts under no_grad(),
 scores via deterministic verifier (2s sandbox unit tests or exact deduced pattern match), and compares:
   - (a) Single-Layer Detached GRPO (x_in.detach() + cached ref_logps KL, <= 4 terms)
   - (b) 0-Backprop Advantage-Weighted Null-Space Ridge RL (pure torch.no_grad())
@@ -67,20 +67,23 @@ def main() -> None:
         sft_layers = list(targets["sft_layers"])
         rl_layers = list(targets["rl_layers"])
 
-        sc_out: Dict[str, object] = {"sft_layers": sft_layers, "rl_layers": rl_layers, "seeds": {}}
+        sc_out = summary.setdefault(sc, {}).setdefault("iter_21_22_grounded",
+            {"sft_layers": sft_layers, "rl_layers": rl_layers, "seeds": {}})
 
         for seed in args.seeds:
-            sc_out["seeds"][str(seed)] = {}
+            sc_out["seeds"].setdefault(str(seed), {})
             for dom in args.domains:
                 cleanup_cuda()
+                torch.manual_seed(seed)
                 batch = get_domain_batch(dom, seed)
                 mock_name = batch.get("mock_module_name")
                 mock_src = batch.get("mock_module_source")
 
                 # Start from clean SFT-injected model
-                with NoBackpropGuard(model, regime="single_layer_isolated", static_vram_mb=spec.static_vram_mb) as g_sft:
+                with NoBackpropGuard(model, regime="single_layer_isolated", static_vram_mb=spec.static_vram_mb, max_overhead_bytes=2_500_000_000) as g_sft:
                     mgr_sft, diag_sft = synthesize_universal_o1_sft(
                         model, tokenizer, spec, batch["doc_text"], cal_texts, sft_layers, device,
+                        mock_module_name=mock_name, mock_module_source=mock_src,
                         use_sft_cache=True, save_sft_cache=True,
                     )
                 sft_dom = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=mgr_sft)
@@ -89,13 +92,15 @@ def main() -> None:
 
                 # Sample & verify shared rollout batch ONCE under frozen SFT policy for clean A/B comparison
                 mgr_sft.set_all_active(True)
-                shared_rollouts = sample_and_verify_rl_rollouts(
-                    model, tokenizer, spec, batch["rl_train_tasks"], device,
-                    group_size=6, mock_module_name=mock_name, mock_module_source=mock_src, seed=seed,
-                )
+                with NoBackpropGuard(model, regime="no_grad", static_vram_mb=spec.static_vram_mb, max_overhead_bytes=2_500_000_000) as g_roll:
+                    shared_rollouts = sample_and_verify_rl_rollouts(
+                        model, tokenizer, spec, batch["rl_train_tasks"], device,
+                        group_size=8, mock_module_name=mock_name, mock_module_source=mock_src, seed=seed,
+                    )
+
 
                 # Rule (a): Single-Layer Detached GRPO
-                with NoBackpropGuard(model, regime="single_layer_isolated", static_vram_mb=spec.static_vram_mb) as g_grpo:
+                with NoBackpropGuard(model, regime="single_layer_isolated", static_vram_mb=spec.static_vram_mb, max_overhead_bytes=2_500_000_000) as g_grpo:
                     mgr_grpo, diag_grpo = synthesize_o1_detached_grpo(
                         model, tokenizer, spec, batch["rl_train_tasks"], cal_texts, rl_layers, device,
                         mock_module_name=mock_name, mock_module_source=mock_src,
@@ -104,9 +109,9 @@ def main() -> None:
                 comp_grpo = CompositeLoRAManager([mgr_sft, mgr_grpo])
                 grpo_dom = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=comp_grpo)
                 grpo_ret = evaluate_shared_retention(model, tokenizer, spec, kl_texts, device, lora_manager=comp_grpo, compute_kl=True)
-                print(f"  [Iter 14 O1_Detached_GRPO {sc} s={seed} {dom}] dom={grpo_dom} | ret={grpo_ret} | stats={diag_grpo.get('rollout_stats')}", flush=True)
+                print(f"  [Iter 21 O1_Detached_GRPO {sc} s={seed} {dom}] dom={grpo_dom} | ret={grpo_ret} | stats={diag_grpo.get('rollout_stats')}", flush=True)
                 append_universal_record(
-                    14, "M4", f"SFT_plus_O1_Detached_GRPO_{dom}", sc, seed,
+                    21, "M4", f"SFT_plus_O1_Detached_GRPO_{dom}", sc, seed,
                     {"pre_sft_domain": sft_dom, "post_rl_domain": grpo_dom, "shared_retention": grpo_ret, "rl_diag": diag_grpo},
                     g_grpo.metrics, anti_cheat={"max_loss_terms": 4, "manual_anchors": False, "regex_extraction": False},
                 )
@@ -116,7 +121,7 @@ def main() -> None:
 
                 # Rule (b): 0-Backprop Advantage-Weighted Null-Space Ridge RL (on same SFT base!)
                 mgr_sft.set_all_active(True)
-                with NoBackpropGuard(model, regime="no_grad", static_vram_mb=spec.static_vram_mb) as g_zb:
+                with NoBackpropGuard(model, regime="no_grad", static_vram_mb=spec.static_vram_mb, max_overhead_bytes=2_500_000_000) as g_zb:
                     mgr_zb, diag_zb = synthesize_zero_backprop_adv_ridge_rl(
                         model, tokenizer, spec, batch["rl_train_tasks"], cal_texts, rl_layers, device,
                         mock_module_name=mock_name, mock_module_source=mock_src,
@@ -125,14 +130,15 @@ def main() -> None:
                 comp_zb = CompositeLoRAManager([mgr_sft, mgr_zb])
                 zb_dom = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=comp_zb)
                 zb_ret = evaluate_shared_retention(model, tokenizer, spec, kl_texts, device, lora_manager=comp_zb, compute_kl=True)
-                print(f"  [Iter 15 0Backprop_AdvRidge_RL {sc} s={seed} {dom}] dom={zb_dom} | ret={zb_ret} | stats={diag_zb.get('rollout_stats')}", flush=True)
+                print(f"  [Iter 22 0Backprop_AdvRidge_RL {sc} s={seed} {dom}] dom={zb_dom} | ret={zb_ret} | stats={diag_zb.get('rollout_stats')}", flush=True)
                 append_universal_record(
-                    15, "M4", f"SFT_plus_0Backprop_AdvRidge_RL_{dom}", sc, seed,
+                    22, "M4", f"SFT_plus_0Backprop_AdvRidge_RL_{dom}", sc, seed,
                     {"pre_sft_domain": sft_dom, "post_rl_domain": zb_dom, "shared_retention": zb_ret, "rl_diag": diag_zb},
                     g_zb.metrics, anti_cheat={"max_loss_terms": 1, "manual_anchors": False, "regex_extraction": False},
                 )
 
                 sc_out["seeds"][str(seed)][dom] = {
+                    "rollout_overhead_mib": g_roll.metrics.activation_vram_overhead_mb,
                     "sft_baseline": {"domain": sft_dom, "retention": sft_ret},
                     "o1_detached_grpo": {"domain": grpo_dom, "retention": grpo_ret, "diag": diag_grpo, "ovh_mb": round(g_grpo.metrics.activation_vram_overhead_mb, 2)},
                     "zero_backprop_adv_ridge": {"domain": zb_dom, "retention": zb_ret, "diag": diag_zb, "ovh_mb": round(g_zb.metrics.activation_vram_overhead_mb, 2)},
@@ -140,8 +146,7 @@ def main() -> None:
                 comp_zb.uninstall()
                 cleanup_cuda()
 
-            summary[sc] = sc_out
-            summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+                summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
         del model
         cleanup_cuda()

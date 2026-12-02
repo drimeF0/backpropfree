@@ -46,16 +46,13 @@ def sample_and_verify_rl_rollouts(
     spec: ModelSpec,
     rl_tasks: List[Dict[str, object]],
     device: str,
-    group_size: int = 6,
+    group_size: int = 8,
     temperature: float = 0.85,
     mock_module_name: Optional[str] = None,
     mock_module_source: Optional[str] = None,
     seed: int = 42,
-) -> Tuple[List[Dict[str, object]], Dict[str, float]]:
+) -> Tuple[List[Dict[str, object]], Dict[str, object]]:
     """Generate G rollouts per task in no_grad(), score deterministically, and compute group advantages."""
-    is_code = any("test_code" in t for t in rl_tasks)
-    sys_m = SYS_CODE if is_code else SYS_COT
-    max_new = 180 if is_code else 120
     eos_ids = get_eos_token_ids(tokenizer)
     prev_side = tokenizer.padding_side
     tokenizer.padding_side = "left"
@@ -67,9 +64,12 @@ def sample_and_verify_rl_rollouts(
     rollout_records: List[Dict[str, object]] = []
     all_rewards: List[float] = []
     non_trivial_groups = 0
+    successes_per_task = []
 
     try:
         for t in rl_tasks:
+            is_code = "test_code" in t
+            sys_m = SYS_CODE if is_code else SYS_COT
             q_str = str(t.get("prompt") or t.get("q"))
             p_str = apply_chat_safe(
                 tokenizer,
@@ -82,15 +82,21 @@ def sample_and_verify_rl_rollouts(
             gen = model.generate(
                 input_ids=enc.input_ids,
                 attention_mask=enc.attention_mask,
-                max_new_tokens=max_new,
+                max_new_tokens=220,
                 do_sample=True,
                 temperature=temperature,
                 top_p=0.95,
+                top_k=0,
                 pad_token_id=tokenizer.pad_token_id,
                 eos_token_id=eos_ids,
                 use_cache=True,
             )
-            texts = [tokenizer.decode(row[in_len:], skip_special_tokens=True).strip() for row in gen]
+            prompt_ids = enc.input_ids[0].tolist()
+            token_rows = []
+            for tokens in gen[:, in_len:].tolist():
+                stop = next((i + 1 for i, token in enumerate(tokens) if token in eos_ids), len(tokens))
+                token_rows.append(tokens[:stop])
+            texts = tokenizer.batch_decode(token_rows, skip_special_tokens=True)
             del enc, gen
 
             rewards: List[float] = []
@@ -105,20 +111,26 @@ def sample_and_verify_rl_rollouts(
                     )
                     rewards.append(1.0 if res.passed else 0.0)
                 else:
-                    ok = check_patterns(txt, patterns=t.get("patterns"))  # type: ignore[arg-type]
+                    final = txt.strip().splitlines()[-1] if txt.strip() else ""
+                    label, _, answer = final.replace("**", "").partition(":")
+                    ok = label.strip().casefold() == "final answer" and check_patterns(
+                        answer, patterns=t.get("patterns"), require_all=t.get("require_all"))
                     rewards.append(1.0 if ok else 0.0)
 
+            successes_per_task.append(int(sum(rewards)))
             all_rewards.extend(rewards)
             mean_r = sum(rewards) / len(rewards)
             var_r = sum((r - mean_r) ** 2 for r in rewards) / len(rewards)
             std_r = math.sqrt(var_r)
             if std_r > 1e-6:
                 non_trivial_groups += 1
-                for txt, r_val in zip(texts, rewards):
+                for txt, tokens, r_val in zip(texts, token_rows, rewards):
                     adv = (r_val - mean_r) / (std_r + 1e-6)
                     rollout_records.append({
                         "prompt": p_str,
                         "completion": txt,
+                        "prompt_ids": prompt_ids,
+                        "completion_ids": tokens,
                         "reward": r_val,
                         "advantage": float(adv),
                     })
@@ -127,6 +139,9 @@ def sample_and_verify_rl_rollouts(
 
     stats = {
         "n_tasks": len(rl_tasks),
+        "successes_per_task": successes_per_task,
+        "n_successes": int(sum(all_rewards)),
+        "n_rollouts": len(all_rewards),
         "group_size": group_size,
         "mean_rollout_reward": round(sum(all_rewards) / max(len(all_rewards), 1), 4),
         "non_trivial_groups": non_trivial_groups,
@@ -139,19 +154,23 @@ def _tokenize_rollouts(
     tokenizer,
     records: List[Dict[str, object]],
     device: str,
-    max_seq_len: int = 320,
+    max_seq_len: Optional[int] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, List[List[int]], torch.Tensor, List[int], torch.Tensor]:
     pad_id = int(tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id)
     eos_id = int(tokenizer.eos_token_id) if tokenizer.eos_token_id is not None else None
     seqs, pos_l, tgt_l, cnts, advs = [], [], [], [], []
     for rec in records:
-        p_ids = tokenizer.encode(str(rec["prompt"]), add_special_tokens=False)
-        c_ids = tokenizer.encode(str(rec["completion"]), add_special_tokens=False)
-        if eos_id is not None:
+        p_ids = rec.get("prompt_ids")
+        c_ids = rec.get("completion_ids")
+        if p_ids is None:
+            p_ids = tokenizer.encode(str(rec["prompt"]), add_special_tokens=False)
+        if c_ids is None:
+            c_ids = tokenizer.encode(str(rec["completion"]), add_special_tokens=False)
+        if "completion_ids" not in rec and eos_id is not None:
             c_ids = c_ids + [eos_id]
         if not c_ids:
             continue
-        if len(p_ids) + len(c_ids) > max_seq_len:
+        if max_seq_len is not None and len(p_ids) + len(c_ids) > max_seq_len:
             p_ids = p_ids[-max(16, max_seq_len - len(c_ids)) :]
             c_ids = c_ids[: max_seq_len - len(p_ids)]
         if not c_ids:
@@ -194,7 +213,7 @@ def synthesize_o1_detached_grpo(
     r: int = 16,
     lora_alpha: float = 16.0,
     alpha_null: float = 8.0,
-    group_size: int = 6,
+    group_size: int = 8,
     kl_beta: float = 0.04,
     clip_eps: float = 0.2,
     lambda_cal_kl: float = 4.0,
@@ -202,7 +221,7 @@ def synthesize_o1_detached_grpo(
     steps_per_layer: int = 6,
     existing_mgr: Optional[UnifiedTransferManager] = None,
     seed: int = 42,
-    precomputed_rollouts: Optional[Tuple[List[Dict[str, object]], Dict[str, float]]] = None,
+    precomputed_rollouts: Optional[Tuple[List[Dict[str, object]], Dict[str, object]]] = None,
 ) -> Tuple[Optional[UnifiedTransferManager], Dict[str, object]]:
     """O(1)-depth Detached Single-Layer GRPO targeted to Reasoning Layers (<= 4 loss terms)."""
     t0 = time.perf_counter()
@@ -274,6 +293,9 @@ def synthesize_o1_detached_grpo(
         for adv_v, c in zip(r_adv.tolist(), r_cnt):
             tok_adv_list.extend([adv_v] * c)
         tok_adv = torch.tensor(tok_adv_list, dtype=torch.float32, device=device)
+        # Every sampled trajectory contributes once, independent of its response length.
+        counts = torch.tensor(r_cnt, device=device)
+        token_weights = (counts.float().reciprocal() / len(r_cnt)).repeat_interleave(counts)
 
         h0_c, cm_c, pe_c, tp_c = prepare_layer_inputs_unified(model, cal_enc.input_ids, cal_enc.attention_mask)
         H_c = _chunked_step_range(model, 0, target_layers[0], h0_c, cm_c, pe_c, tp_c, fwd_bs, mask_bool=cal_mask_bool)
@@ -289,9 +311,8 @@ def synthesize_o1_detached_grpo(
             torch.cuda.empty_cache()
 
     lr_b = 1.6e-3 * ((4096.0 / float(spec.hidden_size)) ** 0.25)
-    m_r_toks = max(int(r_tgt.shape[0]), 1)
     m_cal = max(sum(len(p) for p in cal_pos), 1)
-    opt_bs = 4 if is_large else 8
+    opt_bs = 1 if is_large else 8
     cal_bs = 8 if is_large else 12
 
     layer_logs = []
@@ -371,8 +392,10 @@ def synthesize_o1_detached_grpo(
                     ratio = torch.exp((pol_lp - ref_sl).clamp(-4.0, 4.0))
                     surr1 = ratio * adv_sl
                     surr2 = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * adv_sl
-                    l_pg = -torch.min(surr1, surr2).sum() / float(m_r_toks)
-                    l_ref_kl = kl_beta * (torch.exp((ref_sl - pol_lp).clamp(-4.0, 4.0)) - (ref_sl - pol_lp) - 1.0).sum() / float(m_r_toks)
+                    weight = token_weights[t0_i:t1_i]
+                    l_pg = -(torch.min(surr1, surr2) * weight).sum()
+                    diff = (ref_sl - pol_lp).clamp(-16.0, 16.0)
+                    l_ref_kl = kl_beta * ((torch.expm1(diff) - diff) * weight).sum()
                     (l_pg + l_ref_kl).backward()
                     grpo_acc += float(l_pg.item())
                 del or_out, hr_fs, lg, lp, pol_lp, ratio, l_pg, l_ref_kl
@@ -445,11 +468,11 @@ def synthesize_zero_backprop_adv_ridge_rl(
     mock_module_source: Optional[str] = None,
     r: int = 16,
     lora_alpha: float = 16.0,
-    group_size: int = 6,
+    group_size: int = 8,
     eta_rl: float = 0.22,
     existing_mgr: Optional[UnifiedTransferManager] = None,
     seed: int = 42,
-    precomputed_rollouts: Optional[Tuple[List[Dict[str, object]], Dict[str, float]]] = None,
+    precomputed_rollouts: Optional[Tuple[List[Dict[str, object]], Dict[str, object]]] = None,
 ) -> Tuple[Optional[UnifiedTransferManager], Dict[str, object]]:
     """Pure torch.no_grad() Advantage-Weighted Rejection / Null-Space Ridge RL (0 .backward())."""
     t0 = time.perf_counter()
@@ -488,6 +511,15 @@ def synthesize_zero_backprop_adv_ridge_rl(
     fwd_bs = 4 if is_large else 12
 
     r_ids, r_msk, r_pos, r_tgt, r_cnt, r_adv = _tokenize_rollouts(tokenizer, rollout_records, device)
+    sampled_pos, sampled_tgts = [], []
+    offset = 0
+    for pos in r_pos:
+        sample = torch.linspace(0, len(pos) - 1, steps=min(len(pos), 32)).round().long()
+        sampled_pos.append([pos[i] for i in sample.tolist()])
+        sampled_tgts.append(r_tgt[offset + sample.to(device)])
+        offset += len(pos)
+    r_pos, r_tgt = sampled_pos, torch.cat(sampled_tgts)
+    r_cnt = [len(row) for row in r_pos]
     r_mask_bool = r_msk.bool()
     tok_adv_list = []
     for av, c in zip(r_adv.tolist(), r_cnt):
@@ -507,7 +539,7 @@ def synthesize_zero_backprop_adv_ridge_rl(
 
     layer_logs = []
     for idx_s, l_idx in enumerate(target_layers):
-        h_fin = _chunked_step_range(model, l_idx, n_layers, hr, cm_r, pe_r, tp_r, fwd_bs)
+        h_fin = _chunked_step_range(model, l_idx, n_layers, hr, cm_r, pe_r, tp_r, fwd_bs, mask_bool=r_mask_bool)
         pts = gather_positions(h_fin, r_pos).float()
         del h_fin
 
@@ -561,42 +593,44 @@ def synthesize_zero_backprop_adv_ridge_rl(
             if X_c.shape[0] > 768:
                 X_c = X_c[:: max(1, X_c.shape[0] // 768)][:768]
 
+            # Apply the calibration inverse square root through its sample Gram
+            # matrix. This avoids two dense intermediate-width covariance matrices.
             d_in = X_r.shape[1]
-            c_mat = (X_c.T @ X_c) / max(X_c.shape[0], 1)
-            c_scale = max(float(torch.trace(c_mat).item() / max(d_in, 1)), 1e-8)
-            c_norm = c_mat * (6.0 / c_scale)
-            if d_in <= 4096:
-                ev, evec = torch.linalg.eigh(0.5 * (c_norm + c_norm.T) + torch.eye(d_in, device=device))
-                S_inv = (evec / torch.sqrt(ev.clamp(min=0.5)).unsqueeze(0)) @ evec.T
-                Xw = X_r @ S_inv
-                apply_sinv = lambda M: M @ S_inv
-                del ev, evec
-            else:
-                Uk, Sk, _ = safe_svd_lowrank(c_norm, q=min(384, d_in - 2), niter=2)
-                shrink = 1.0 - torch.rsqrt(1.0 + Sk.clamp(min=0.0))
-                apply_sinv = lambda M: M - ((M @ Uk) * shrink.unsqueeze(0)) @ Uk.T
-                Xw = apply_sinv(X_r)
+            energy = X_c.square().sum().clamp_min(1e-8)
+            gram = X_c @ X_c.T
+            values, vectors = torch.linalg.eigh(gram)
+            keep = values > values[-1] * 1e-6
+            values, vectors = values[keep], vectors[:, keep]
+            basis = (X_c.T @ vectors) / values.sqrt()
+            shrink = 1 - torch.rsqrt(1 + 6 * d_in * values / energy)
 
-            dY = 0.5 * dH_rl
+            def apply_sinv(matrix):
+                return matrix - ((matrix @ basis) * shrink) @ basis.T
+
+            Xw = apply_sinv(X_r)
             mn = Xw.shape[0]
             ridge = 0.1 * max(float((Xw * Xw).sum().item() / max(mn, 1)), 1e-6)
-            if mn < d_in:
-                Theta_w = Xw.T @ torch.linalg.solve(Xw @ Xw.T + ridge * torch.eye(mn, device=device), dY)
-            else:
-                Theta_w = torch.linalg.solve(Xw.T @ Xw + ridge * torch.eye(d_in, device=device), Xw.T @ dY)
-            U, S, Vh = safe_linalg_svd(Theta_w.T)
+            gram = Xw @ Xw.T
+            gram.diagonal().add_(ridge)
+            dual = torch.linalg.solve(gram, 0.5 * dH_rl)
+            # Factor the rank-limited solution via QR on the two skinny factors.
+            qb, rb = torch.linalg.qr(dual.T, mode="reduced")
+            qa, ra = torch.linalg.qr(Xw.T, mode="reduced")
+            u, S, vh = safe_linalg_svd(rb @ ra.T)
+            U = qb @ u[:, :r]
+            Vh = vh[:r] @ qa.T
             r_eff = min(r, S.shape[0])
             B_fit = torch.zeros((w.out_features, r), device=device, dtype=torch.float32)
             A_fit = torch.zeros((r, d_in), device=device, dtype=torch.float32)
             B_fit[:, :r_eff] = U[:, :r_eff] * S[:r_eff].unsqueeze(0)
             A_fit[:r_eff, :] = apply_sinv(Vh[:r_eff, :])
-            fro = float((B_fit @ A_fit).norm().item())
+            fro = float(((B_fit.T @ B_fit) * (A_fit @ A_fit.T)).sum().clamp_min(0).sqrt().item())
             if fro > 3.0:
                 B_fit = B_fit * (3.0 / (fro + 1e-8))
             w.lora_A.data.copy_(A_fit / max(w.scaling, 1e-6))
             w.lora_B.data.copy_(B_fit)
             w.active = True
-            del X_r, X_c, c_mat, c_norm, Xw, Theta_w, U, S, Vh
+            del X_r, X_c, Xw, gram, basis, dual, qb, qa, rb, ra, U, S, Vh
 
         layer_logs.append({"layer": l_idx, "dh_rms": round(float(dH_rl.norm(dim=-1).mean().item()), 4)})
         if idx_s + 1 < len(target_layers):

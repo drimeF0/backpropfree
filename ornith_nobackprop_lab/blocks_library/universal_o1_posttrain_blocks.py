@@ -64,10 +64,12 @@ TARGET_LAYERS: Dict[str, Dict[str, List[int]]] = {
     },
 }
 
-# Published measurements from `experiments_universal.jsonl` (seed 42 unless noted).
+# Historical measurements (pre-execution-grounding methods) from `experiments_universal.jsonl` (seed 42 unless noted).
 BLOCK_SPECS: Dict[str, Dict[str, object]] = {
     "o1_sft": {
         "regime": "single_layer_isolated",
+        "extraction": "v6; executed self-authored exercises and full-document reasoning refinement",
+        "negative_kl": "frozen base on smol-smoltalk and subject-replacement questions",
         "loss_terms": 4,
         "uses_full_backprop": False,
         "small": {"activation_overhead_mb": 402.4, "retention": 0.875, "kl": 0.0259},
@@ -141,6 +143,8 @@ def universal_o1_sft(
     steps_per_layer: Optional[int] = None,
     save_sft_cache: bool = False,
     target_layers: Optional[List[int]] = None,
+    mock_module_name: Optional[str] = None,
+    mock_module_source: Optional[str] = None,
 ) -> Tuple[object, Dict[str, object]]:
     """Universal 4-term O(1) SFT (self-extraction + null-space LoRA)."""
     return synthesize_universal_o1_sft(
@@ -151,6 +155,7 @@ def universal_o1_sft(
         cal_texts,
         target_layers or target_layers_for(spec.scale, "sft"),
         device,
+        mock_module_name=mock_module_name, mock_module_source=mock_module_source,
         r=LORA_RANK,
         steps_per_layer=steps_per_layer,
         save_sft_cache=save_sft_cache,
@@ -165,6 +170,8 @@ def universal_zero_backprop_sft(
     cal_texts: List[str],
     device: str,
     target_layers: Optional[List[int]] = None,
+    mock_module_name: Optional[str] = None,
+    mock_module_source: Optional[str] = None,
 ) -> Tuple[object, Dict[str, object]]:
     """1-term 0-backprop Ridge SFT (pure `no_grad`, negative control)."""
     return synthesize_zero_backprop_ridge_sft(
@@ -175,6 +182,7 @@ def universal_zero_backprop_sft(
         cal_texts,
         target_layers or target_layers_for(spec.scale, "sft"),
         device,
+        mock_module_name=mock_module_name, mock_module_source=mock_module_source,
         r=LORA_RANK,
     )
 

@@ -52,6 +52,7 @@ class NoBackpropGuard:
         model: nn.Module,
         regime: str = "no_grad",
         static_vram_mb: Optional[float] = None,
+        max_overhead_bytes: Optional[int] = None,
     ) -> None:
         if regime not in ("no_grad", "single_layer_isolated"):
             raise ValueError(f"Unsupported candidate regime: {regime}")
@@ -68,6 +69,8 @@ class NoBackpropGuard:
             regime=regime,
         )
         self._no_grad_ctx = None
+        self.max_overhead_bytes = max_overhead_bytes
+        self._layer_checks = []
         self._start_time = 0.0
         self._saved_req_grad: List[Tuple[nn.Parameter, bool]] = []
 
@@ -85,6 +88,12 @@ class NoBackpropGuard:
         self._no_grad_ctx.__enter__()
         assert not torch.is_grad_enabled(), "Backbone guard failed: grad is still enabled!"
         self.metrics.backbone_grad_disabled_verified = True
+        def check_input(module, args):
+            if torch.is_grad_enabled():
+                if self.regime == "no_grad" or not args or args[0].requires_grad:
+                    raise RuntimeError("Guard detected gradient flow through the backbone")
+        for layer in get_layers(self.model):
+            self._layer_checks.append(layer.register_forward_pre_hook(check_input))
         self._start_time = time.perf_counter()
         return self
 
@@ -106,12 +115,19 @@ class NoBackpropGuard:
         if self._no_grad_ctx is not None:
             self._no_grad_ctx.__exit__(exc_type, exc_val, exc_tb)
 
+        for handle in self._layer_checks:
+            handle.remove()
+        self._layer_checks.clear()
         for p, prev in self._saved_req_grad:
             p.requires_grad_(prev)
 
         self.metrics.peak_vram_mb = peak_mb
         self.metrics.activation_vram_overhead_mb = max(0.0, peak_mb - self.static_vram_mb)
         self.metrics.wall_time_sec = elapsed
+        if exc_type is None and self.max_overhead_bytes is not None:
+            if self.metrics.activation_vram_overhead_mb * 2**20 > self.max_overhead_bytes:
+                raise RuntimeError(f"Candidate overhead {self.metrics.activation_vram_overhead_mb:.3f} MiB exceeds "
+                                   f"{self.max_overhead_bytes} bytes")
 
 
 @contextlib.contextmanager

@@ -18,7 +18,7 @@ from guards import SynthesisMetrics
 from model_loader import get_eos_token_ids
 from universal_benchmark import get_domain_batch, get_shared_retention_suite
 from universal_sandbox import run_code_in_sandbox, strip_thinking
-from unified_model_utils import ModelSpec, apply_chat_safe
+from unified_model_utils import ModelSpec, apply_chat_safe, get_text_model
 
 
 @torch.no_grad()
@@ -183,7 +183,9 @@ def compute_conditional_logps(
             r_ids = tokenizer.encode(rs, add_special_tokens=False)
             if tokenizer.eos_token_id is not None:
                 r_ids = r_ids + [int(tokenizer.eos_token_id)]
-            comb = (p_ids + r_ids)[:max_length]
+            r_ids = r_ids[:max_length - 1]
+            p_ids = p_ids[-(max_length - len(r_ids)):]
+            comb = p_ids + r_ids
             full_seqs.append(comb)
             resp_starts.append(min(len(p_ids), len(comb)))
 
@@ -197,7 +199,7 @@ def compute_conditional_logps(
             for idx, seq in enumerate(sub):
                 inp[idx, : len(seq)] = torch.tensor(seq, dtype=torch.long, device=device)
                 msk[idx, : len(seq)] = 1
-            logits = model(input_ids=inp, attention_mask=msk, use_cache=False).logits
+            hidden = get_text_model(model)(input_ids=inp, attention_mask=msk, use_cache=False).last_hidden_state
             for idx, seq in enumerate(sub):
                 st = resp_starts[s + idx]
                 if st >= len(seq):
@@ -205,11 +207,12 @@ def compute_conditional_logps(
                     continue
                 pred_pos = torch.arange(max(0, st - 1), len(seq) - 1, device=device)
                 tgt_ids = inp[idx, st:len(seq)]
-                sl_logits = logits[idx, pred_pos, :].float()
-                lp = F.log_softmax(sl_logits, dim=-1)
-                tok_lp = lp[torch.arange(tgt_ids.shape[0], device=device), tgt_ids]
-                logps.append(float(tok_lp.sum().item()))
-            del inp, msk, logits
+                total = 0.0
+                for pos, targets in zip(pred_pos.split(32), tgt_ids.split(32)):
+                    logits = model.lm_head(hidden[idx, pos]).float()
+                    total -= float(F.cross_entropy(logits, targets, reduction="sum").item())
+                logps.append(total)
+            del inp, msk, hidden
     finally:
         tokenizer.padding_side = prev_side
     return logps
@@ -318,8 +321,8 @@ def evaluate_shared_retention(
     real_anchors_acc = (rf_ok + rc_ok) / max(total_ra, 1)
 
     if compute_kl:
-        kl_bs = 8 if spec.scale == "large" else 16
-        kl_div = compute_heldout_kl_safe(model, tokenizer, kl_texts, device, lora_manager=lora_manager, batch_size=kl_bs, max_length=256, tok_chunk=256)
+        kl_bs = 2 if spec.scale == "large" else 16
+        kl_div = compute_heldout_kl_safe(model, tokenizer, kl_texts, device, lora_manager=lora_manager, batch_size=kl_bs, max_length=256, tok_chunk=64)
     else:
         kl_div = 0.0
 
@@ -349,6 +352,24 @@ def _get_base_sibling_preds(model, tokenizer, spec: ModelSpec, domain: str, seed
 
 
 @torch.no_grad()
+def _evaluate_code_pass8(model, tokenizer, batch, prompts, seed, device):
+    passed_groups = []
+    with torch.random.fork_rng(devices=[torch.cuda.current_device()] if device == "cuda" else []):
+        torch.manual_seed(seed)
+        for prompt, task in zip(prompts, batch["code_tasks"]):
+            enc = tokenizer([prompt] * 8, return_tensors="pt").to(device)
+            sequences = model.generate(**enc, max_new_tokens=220, do_sample=True, temperature=0.85,
+                                       top_p=0.95, top_k=0, use_cache=True,
+                                       pad_token_id=tokenizer.pad_token_id, eos_token_id=get_eos_token_ids(tokenizer))
+            texts = tokenizer.batch_decode(sequences[:, enc.input_ids.shape[1]:], skip_special_tokens=True)
+            passed_groups.append(sum(run_code_in_sandbox(text, task["test_code"], expected_fn=task["fn_name"],
+                mock_module_name=batch["mock_module_name"], mock_module_source=batch["mock_module_source"]).passed
+                for text in texts))
+    return {"code_pass8": sum(n > 0 for n in passed_groups) / len(passed_groups),
+            "successes_per_8": passed_groups}
+
+
+@torch.no_grad()
 def evaluate_domain(
     model,
     tokenizer,
@@ -358,6 +379,7 @@ def evaluate_domain(
     device: str,
     prefix_doc: bool = False,
     lora_manager=None,
+    measure_pass8: bool = False,
 ) -> Dict[str, object]:
     """Evaluate one domain & seed cleanly with matched batch sizes."""
     batch = get_domain_batch(domain, seed)
@@ -398,6 +420,7 @@ def evaluate_domain(
             "seed": seed,
             "api_qa_acc": round(float(api_qa_acc), 4),
             "code_pass1": round(float(code_pass1), 4),
+            **(_evaluate_code_pass8(model, tokenizer, batch, c_prompts, seed, device) if measure_pass8 else {}),
             "neg_ctrl_pass1": round(float(neg_ctrl_pass1), 4),
             "refusal_rate": round(float(refusal_rate), 4),
             "code_errors": [r.error_type for r in c_results],

@@ -53,6 +53,7 @@ def run_sft_variant(
     lora_alpha: float = 20.0,
     steps_per_layer: Optional[int] = None,
     save_sft_cache: bool = False,
+    on_domain=None,
 ) -> Dict[str, object]:
     results: Dict[str, object] = {"target_layers": target_layers, "seeds": {}}
     regime = "no_grad" if zero_backprop else "single_layer_isolated"
@@ -61,23 +62,26 @@ def run_sft_variant(
         results["seeds"][str(seed)] = {}
         for dom in DOMAINS:
             cleanup_cuda()
+            torch.manual_seed(seed)
             batch = get_domain_batch(dom, seed)
-            with NoBackpropGuard(model, regime=regime, static_vram_mb=spec.static_vram_mb) as guard:
+            mock = {k: batch.get(k) for k in ("mock_module_name", "mock_module_source")}
+            print(f"  [M2 {seed} {dom}] starting", flush=True)
+            with NoBackpropGuard(model, regime=regime, static_vram_mb=spec.static_vram_mb, max_overhead_bytes=2_500_000_000) as guard:
                 if zero_backprop:
                     mgr, diag = synthesize_zero_backprop_ridge_sft(
                         model, tokenizer, spec, batch["doc_text"], cal_texts, target_layers, device,
-                        refine_in_context=refine_in_context,
+                        refine_in_context=refine_in_context, **mock,
                     )
                 else:
                     mgr, diag = synthesize_universal_o1_sft(
                         model, tokenizer, spec, batch["doc_text"], cal_texts, target_layers, device,
-                        refine_in_context=refine_in_context,
+                        refine_in_context=refine_in_context, **mock,
                         lora_alpha=lora_alpha,
                         steps_per_layer=steps_per_layer,
                         save_sft_cache=save_sft_cache,
                     )
 
-            d_eval = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=mgr)
+            d_eval = evaluate_domain(model, tokenizer, spec, dom, seed, device, prefix_doc=False, lora_manager=mgr, measure_pass8=iteration >= 16)
             r_eval = evaluate_shared_retention(model, tokenizer, spec, kl_texts, device, lora_manager=mgr, compute_kl=True)
             anti_cheat = {
                 "max_loss_terms": int(diag.get("loss_terms", 4)),
@@ -89,6 +93,7 @@ def run_sft_variant(
                 "domain_eval": d_eval,
                 "shared_retention": r_eval,
                 "synthesis": diag,
+                "activation_overhead_mib": guard.metrics.activation_vram_overhead_mb,
             }
             results["seeds"][str(seed)][dom] = payload
             append_universal_record(
@@ -107,6 +112,8 @@ def run_sft_variant(
                 f"dom={d_eval} | ret={r_eval} | ovh={guard.metrics.activation_vram_overhead_mb:.1f}MB t={guard.metrics.wall_time_sec:.1f}s",
                 flush=True,
             )
+            if on_domain:
+                on_domain(seed, dom, payload)
             mgr.uninstall()
             cleanup_cuda()
     return results
@@ -115,7 +122,7 @@ def run_sft_variant(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scale", choices=("small", "large", "both"), default="both")
-    parser.add_argument("--iters", nargs="+", type=int, default=[4, 5, 6])
+    parser.add_argument("--iters", nargs="+", type=int, default=[17])
     parser.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
     args = parser.parse_args()
 
@@ -133,6 +140,18 @@ def main() -> None:
         sc_out = summary.get(sc, {})
         carto_layers = _load_sft_target_layers(sc)
         late_layers = [29, 30, 31]
+
+        if 17 in args.iters:
+            key = "iter_17_execution_grounded_o1"
+            current = sc_out.setdefault(key, {"target_layers": carto_layers, "seeds": {}})
+            def save_domain(seed, dom, payload):
+                current["seeds"].setdefault(str(seed), {})[dom] = payload
+                summary[sc] = sc_out
+                tmp = summary_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+                tmp.replace(summary_path)
+            run_sft_variant(model, tokenizer, spec, kl_texts, cal_texts, 17, "ExecutionGrounded_O1_SFT",
+                            carto_layers, args.seeds, False, device, save_sft_cache=True, on_domain=save_domain)
 
         if 4 in args.iters:
             sc_out["iter_4_untargeted_late_o1"] = run_sft_variant(

@@ -162,3 +162,13 @@ Iteration 17 extraction pilot. On seed 42 code, 12 exercises produced 1 first-pa
 Iteration 18 gives each model-authored task, implementation and independent assertion suite its own generation budget. The assertion prompt sees the task, documentation and function signature. A valid assertion suite stays fixed during code repair, while structurally invalid tests can be regenerated from the task and signature. The verifier checks the helper's call stack when the mock runs. Reasoning questions receive a separate full-document solve on large and small models. Every stored SFT adapter has a factor digest for paired downstream comparisons. The extraction namespace ends in `|fields|v6`.
 
 The iteration 17 negative generator retained 24 rewritten questions and 16 smol-smoltalk queries on the pilot document. The pilot stopped after recording extraction telemetry. No held-out evaluation or optimizer result is reported for iteration 17.
+
+### Iteration 18, seed 42
+
+| Domain | Main held-out scores | Real anchors | Retention | KL | Guard overhead (MiB) |
+| --- | --- | --- | --- | --- | --- |
+| code_api | api_qa_acc 0.125, code_pass1 0.0, code_pass8 0.0, neg_ctrl_pass1 0.6667, refusal_rate 0.0 | 1.0 | 1.0 | 0.01293 | 1953.21923828125 |
+| pop_culture | para_acc 0.2, multihop_acc 0.0, refusal_rate 0.0625, real_pop_acc 0.7, sibling_bleed 0.25 | 0.96 | 1.0 | 0.018896 | 1648.18359375 |
+| bio_logic | direct_acc 0.0833, para_acc 0.2083, logic_1turn_acc 0.2222, refusal_rate 0.0833, sibling_bleed 0.1 | 0.92 | 1.0 | 0.020329 | 1638.33984375 |
+
+Code had zero successes in each of the six held-out eight-sample groups. Pop and bio sibling bleed decreased relative to the historical seed 42 run. Some target knowledge scores also decreased, including bio direct accuracy and pop paraphrase accuracy.

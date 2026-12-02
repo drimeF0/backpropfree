@@ -28,7 +28,9 @@ def prepare(method, model, tokenizer, spec, calibration):
     if method != 5:
         return None
     start = time.monotonic()
-    with NoBackpropGuard(model, regime="no_grad"):
+    devices = list(range(torch.cuda.device_count()))
+    with torch.random.fork_rng(devices=devices), NoBackpropGuard(model, regime="no_grad"):
+        torch.manual_seed(42)
         projector = train_meta_projector(model, tokenizer, calibration, targets(spec)[-2])
     return projector, time.monotonic() - start
 

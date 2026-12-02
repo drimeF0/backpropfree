@@ -205,12 +205,12 @@ def compute_conditional_logps(
                 if st >= len(seq):
                     logps.append(0.0)
                     continue
-                pred_pos = torch.arange(max(0, st - 1), len(seq) - 1, device=device)
+                pred_pos = torch.arange(max(0, st - 1), len(seq) - 1, device=hidden.device)
                 tgt_ids = inp[idx, st:len(seq)]
                 total = 0.0
                 for pos, targets in zip(pred_pos.split(32), tgt_ids.split(32)):
                     logits = model.lm_head(hidden[idx, pos]).float()
-                    total -= float(F.cross_entropy(logits, targets, reduction="sum").item())
+                    total -= float(F.cross_entropy(logits, targets.to(logits.device), reduction="sum").item())
                 logps.append(total)
             del inp, msk, hidden
     finally:

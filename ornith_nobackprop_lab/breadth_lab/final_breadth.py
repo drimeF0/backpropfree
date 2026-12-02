@@ -37,6 +37,9 @@ def run(freeze_path, evaluate_heldout):
     reset_peaks()
     torch.manual_seed(42)
 
+    if time.time() >= SESSION_END:
+        raise RuntimeError("The final window expired while preparing the model")
+
     # Creating the marker and opening the suite happen together after the model is ready.
     with marker.open("x", encoding="utf-8") as f:
         json.dump({"opened_at": time.time(), "method": method, "source_hashes": manifest["source_hashes"]}, f)

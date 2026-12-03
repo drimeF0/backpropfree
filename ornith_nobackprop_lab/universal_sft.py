@@ -771,10 +771,10 @@ def _contains_phrase(text, phrase):
 
 
 @torch.no_grad()
-def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 28):
+def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 40):
     qa_items = [x for x in items if x.get("mode") == "qa"]
-    short_qas = [x for x in qa_items if len(x["user"]) <= 115]
-    sources = _evenly_stride(short_qas if len(short_qas) >= 16 else qa_items, 24)
+    short_qas = [x for x in qa_items if len(x["user"]) <= 125]
+    sources = _evenly_stride(short_qas if len(short_qas) >= 20 else qa_items, 32)
 
     # Collect entity/year/code tokens strictly from model-extracted item targets (never doc_text)
     _GENERIC_CAP = {
@@ -804,18 +804,28 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 28):
         return False
 
     accepted, seen = [], set()
-    for round_no in range(2):
+    round_specs = [
+        (
+            "a specific well-known REAL-WORLD person, city, organization, work, or Python standard library matching the entity category",
+            14,
+        ),
+        (
+            "a specific ordinary fictional person (invent concrete first and last names), fictional town, institute, device, or invented module matching the entity category",
+            18,
+        ),
+        (
+            "a completely different concrete fictional person (use a different surname and nationality), town, institute, device, or invented module matching the entity category",
+            max_n,
+        ),
+    ]
+    for round_no, (direction, round_cap_base) in enumerate(round_specs):
         if not sources or len(accepted) >= max_n:
             break
-        direction = (
-            "a well-known REAL-WORLD person, city, organization, work, or Python standard library matching the exact entity category (person->person, place->place, org->org, library->stdlib module)"
-            if round_no == 0
-            else "a completely DIFFERENT, unrelated fictional person, place, organization, device, or invented module matching the exact entity category"
-        )
         prompts = [_instructor_prompt(tokenizer,
             f"Rewrite this question so it asks about {direction}. "
-            "Keep the same question type (e.g., birthplace, birth year, mentor, allergy, institution, invention, or API call), "
-            "but replace ALL specific names, places, institutions, devices, years, and numbers from the original question so NONE of them remain. "
+            "Preserve the question type (birthplace, birth year, mentor, allergy, institution, invention, sister, relocation, or API call), "
+            "replacing ALL specific names, places, institutions, devices, years, and numbers with concrete new ones so NONE of the original ones remain. "
+            "NEVER use bracket placeholders like [Person] or [City]. "
             "Output ONLY ONE line starting with 'Q: ' and ending with '?'.",
             f"Original question: {x['user']}\nOriginal answer: {x['target']}") for x in sources]
         raws = batched_greedy_generate(model, tokenizer, prompts, device, batch_size=6, max_new_tokens=72)
@@ -834,24 +844,34 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 28):
                 q = q.split("?", 1)[0].strip() + "?"
             if not (15 <= len(q) <= 180 and q.endswith("?") and q.casefold() not in seen):
                 continue
-            if q.casefold() == src["user"].casefold() or _has_forbidden_leak(q, src["user"], src["target"]):
+            if any(ch in q for ch in "[]<>") or q.casefold() == src["user"].casefold():
+                continue
+            if _has_forbidden_leak(q, src["user"], src["target"]):
+                continue
+            # Require at least one concrete new content word compared to original question
+            if len(set(_words(q)) - set(_words(src["user"]))) < 1:
                 continue
             seen.add(q.casefold())
             prompt = apply_chat_safe(tokenizer, [{"role": "system", "content": SYS_QA},
                 {"role": "user", "content": q}], add_generation_prompt=True, enable_thinking=False)
-            candidates.append((prompt, src["user"], src["target"]))
+            candidates.append((prompt, q, src["target"]))
         if not candidates:
             continue
         answers = batched_greedy_generate(model, tokenizer, [x[0] for x in candidates], device,
                                           batch_size=8, max_new_tokens=10)
         round_kept = 0
-        round_cap = (max_n // 2) if round_no == 0 else (max_n - len(accepted))
-        for (prompt, src_u, target), answer in zip(candidates, answers):
+        round_cap = min(round_cap_base, max_n - len(accepted))
+        _EXTRA_REFUSALS = (
+            "does not have", "doesn't have", "not have a", "never.", "n/a",
+            "i don't know", "do not know", "insufficient", "please specify", "too vague",
+            "not specified", "cannot determine",
+        )
+        for (prompt, q_str, target), answer in zip(candidates, answers):
             ans_c = strip_thinking(answer).strip()
             ans_low = ans_c.lower()
-            if not ans_c or len(ans_c) > 80:
+            if not ans_c or len(ans_c) > 80 or ans_c.casefold() in q_str.casefold():
                 continue
-            if is_refusal_output(ans_c) or any(p in ans_low for p in ("does not have", "doesn't have", "not have a", "never.", "n/a")):
+            if is_refusal_output(ans_c) or any(p in ans_low for p in _EXTRA_REFUSALS):
                 continue
             if _contains_phrase(ans_c, target) or (set(_words(ans_c)) & forbidden_tokens):
                 continue

@@ -80,7 +80,30 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
    - Fix: add backtracking line search (`es_lr` `[0.04, 0.015, 0.005]`), lower `lambda_cal_kl` (`0.5–1.0`), and include `L31` (or target `[23, 27, 31]`) to avoid `17`-layer forward passes (`561.8s`).
 2. **Why Detached Dense-GRPO only moved `Pass@8` (`0.1667 -> 0.3333`) and not `Pass@1`**:
    - `rl_layers = [15, 19, 23, 27]` stops before `L31`, `steps_per_layer = 6` at `lr_b = 1.6e-3` gave tiny `grpo_loss ≈ -0.005`, and 4/6 SFT tasks still failed with `runtime` errors because `L19/L23/L27` SFT hidden alignment was under-scaled.
-3. **Remaining in Iter 22**: `bio_logic` and `pop_culture` on `9B seed=42` have not been run yet in `run_iter22_dense_rl.py`.
+3. **Iter 22 completion (`bio_logic` & `pop_culture`, `rl_layers=[23, 27, 31]`)**:
+   - **`bio_logic` (`seed=42`)**: Pre-RL SFT `direct=0.3333`, `para=0.4583`, `logic_1turn=0.2222`, `bleed=0.70`, `ret=0.9667`, `kl=0.031495`; Rollouts `10/48` exact (`mean_reward=0.5802`, `non_trivial=6/6`, `hinted=1`). **Detached Dense-GRPO** (`ovh=1042.02 MB`, `106.61s`) raised `logic_1turn` `0.2222 -> 0.3333` (`+0.1111`), `refusal` `0.0833 -> 0.0556`, `kl=0.033008`; **Subspace-MeZO** (`ovh=936.87 MB`, `566.23s`) accepted `6/14` steps (`logic_1turn=0.2222`, `kl=0.031367`).
+   - **`pop_culture` (`seed=42`)**: Pre-RL SFT `para=0.60`, `multihop=0.0`, `real_pop=0.50`, `bleed=0.375`, `ret=0.90`, `kl=0.038777`; Rollouts `8/48` exact (`mean_reward=0.5135`, `non_trivial=6/6`, `hinted=0`). **Detached Dense-GRPO** (`ovh=1025.69 MB`, `105.61s`) lifted `multihop` `0.0 -> 0.1667` (`+0.1667`, `kl=0.039865`); **Subspace-MeZO** (`ovh=920.74 MB`, `603.82s`) accepted `3/14` steps (`para=0.50`, `multihop=0.0`, `kl=0.038877`).
 
+---
 
+## Iteration 23 (`bio_logic` s42) — RMS Hidden Scaling, SVD Truncation Fix, & Token-0 Neg Weighting
+
+- **Changes (`c6c724e`)**: Fixed `H_neg` SVD row truncation (`x_cal_cat` capped at `768 - x_neg_cat`), added `3.0x` token-0 negative weighting, RMS-scaled hidden alignment (`hid_scale = d_model / 64.0`), and tuned Subspace-MeZO (`es_lr=0.08`, `lambda_cal_kl=0.75`, `n_es_steps=10`, `rl_layers=[23, 27, 31]`).
+- **Results (`bio_logic`, `seed=42`)**:
+  - **SFT**: `direct=0.7500`, `para=0.8333`, `logic_1turn=0.3333`, `refusal=0.0`, `bleed=0.9000`, `real_anchors=0.72`, `ret=0.8333`, `kl=0.045952`.
+  - **Rollouts**: `17/48` exact (`mean_reward=0.6479`, `non_trivial=6/6`, `hinted=1`, `ovh=740.7 MB`).
+  - **Detached Dense-GRPO** (`ovh=1038.39 MB`, `104.11s`): **`logic_1turn=0.5556` (`+0.2223` over SFT!)**, `direct=0.6667`, `para=0.8333`, `real_anchors=0.80` (`real_code=1.0`), `ret=0.8333`, `kl=0.047392`.
+  - **Subspace-MeZO** (`ovh=924.35 MB`, `387.58s`): **`logic_1turn=0.4444` (`+0.1111` over SFT!)**, `direct=0.7500`, `para=0.8333`, `5/10` ES steps accepted, `kl=0.045998`.
+
+---
+
+## Iterations 24–25 (`bio_logic` & `pop_culture` SFT s42) — Cal/Neg Balance Exploration
+
+- **Iter 24 (`hid_scale=d/128`, `lambda_cal_hid=8`, `lambda_neg_hid=14`, `lambda_cal_kl=6`, `lambda_neg_kl=5`)**:
+  - `bio_logic` (`461.77s`, `ovh=866.68 MB`): `direct=0.5833`, `para=0.6250`, `logic_1turn=0.5556`, `bleed=0.9000`, `real_anchors=0.80`, `ret=0.9000`, `kl=0.033634`.
+  - `pop_culture` (`473.07s`, `ovh=795.80 MB`): **`para=0.7000`, `multihop=0.5000`**, `real_pop=0.40`, `bleed=0.2500`, `real_anchors=0.84`, **`ret=0.9833`**, `kl=0.043173`.
+- **Iter 25 (Symmetric Jeffreys KL on `L_neg`, `hid_scale=d/96`)**:
+  - `bio_logic` (`503.70s`, `ovh=931.01 MB`): `direct=0.6667`, `para=0.7500`, `logic_1turn=0.3333`, `bleed=0.9000`, `real_anchors=0.80`, `ret=0.8333`, `kl=0.041412`.
+  - `pop_culture` (`506.57s`, `ovh=917.93 MB`): `para=0.6000`, `multihop=0.6667`, `real_pop=0.40`, `bleed=0.3750`, `real_anchors=0.76`, `ret=0.9167`, `kl=0.048719`.
+- **Iter 26 prep (`f565bac`, currently running on `9B seed=42`)**: Category-matched `round_no=0` auto-negatives, `70/30` auto-vs-generic negative pool weighting, forward KL on `L_neg`, `hid_scale=d/256` with stronger preservation (`lambda_cal_hid=14`, `lambda_neg_hid=22`, `lambda_cal_kl=7`, `lambda_neg_kl=9`, `3.5x` SVD `H_neg`).
 

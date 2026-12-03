@@ -41,7 +41,7 @@ from unified_model_utils import (
     slice_pe,
     step_layer_unified,
 )
-from universal_eval import SYS_CODE, SYS_COT, SYS_QA, batched_greedy_generate, compute_conditional_logps, safe_linalg_svd, safe_svd_lowrank
+from universal_eval import SYS_CODE, SYS_COT, SYS_QA, batched_greedy_generate, compute_conditional_logps, is_refusal_output, safe_linalg_svd, safe_svd_lowrank
 
 from universal_sandbox import check_generated_exercise, extract_python_code, run_code_in_sandbox, strip_thinking
 
@@ -771,55 +771,95 @@ def _contains_phrase(text, phrase):
 
 
 @torch.no_grad()
-def _auto_negative_prompts(model, tokenizer, items, device):
-    sources = _evenly_stride([x for x in items if x["mode"] == "qa"], 16)
+def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 28):
+    qa_items = [x for x in items if x.get("mode") == "qa"]
+    short_qas = [x for x in qa_items if len(x["user"]) <= 115]
+    sources = _evenly_stride(short_qas if len(short_qas) >= 16 else qa_items, 24)
+
+    # Collect entity/year/code tokens strictly from model-extracted item targets (never doc_text)
+    _GENERIC_CAP = {
+        "What", "Which", "Where", "When", "Whose", "Whom", "Between", "During", "After",
+        "Before", "Under", "Following", "From", "Does", "Could", "Would", "Should",
+        "Severe", "Custom", "Late", "Early", "Environmental", "Regional", "Contemporaneous",
+        "Closed", "Open", "Visiting", "Unknown", "Twelve", "Never", "None", "True",
+        "False", "Python", "Standard", "Optional", "Default", "Module", "Class", "Function",
+    }
+    forbidden_tokens = set()
+    for it in qa_items:
+        for tok in re.findall(r"\b(?:[A-Z][A-Za-z0-9_-]{3,}|[12]\d{3}|[a-z]+_[a-z0-9_]+)\b", str(it.get("target", ""))):
+            if tok not in _GENERIC_CAP:
+                forbidden_tokens.add(tok.casefold())
+
+    def _has_forbidden_leak(text: str, src_user: str, src_target: str) -> bool:
+        if _contains_phrase(text, src_target):
+            return True
+        txt_words = set(_words(text))
+        if txt_words & forbidden_tokens:
+            return True
+        # Also catch hyphenated codes or non-sentence-initial proper nouns from the original question
+        tail = src_user.split(None, 1)[1] if " " in src_user else ""
+        for tok in re.findall(r"\b(?:[A-Z][A-Za-z0-9_-]{3,}|[12]\d{3}|[a-z]+_[a-z0-9_]+)\b", tail):
+            if tok not in _GENERIC_CAP and tok.casefold() in txt_words:
+                return True
+        return False
+
     accepted, seen = [], set()
     for round_no in range(2):
-        if not sources or len(accepted) >= 24:
+        if not sources or len(accepted) >= max_n:
             break
         direction = (
-            "a well-known real-world person, organization, work, or standard Python library matching the entity type"
+            "a well-known REAL-WORLD person, city, organization, work, or Python standard library matching the exact entity category (person->person, place->place, org->org, library->stdlib module)"
             if round_no == 0
-            else "a completely different, unrelated fictional entity or invented module name"
+            else "a completely DIFFERENT, unrelated fictional person, place, organization, device, or invented module matching the exact entity category"
         )
         prompts = [_instructor_prompt(tokenizer,
-            f"Rewrite this question about {direction} so the correct answer changes. Keep its exact template. "
-            "First copy the subject/module name exactly as it appears in the question, then give the replacement. "
-            "Output exactly three lines:\n"
-            "OLD: original substring\nNEW: replacement substring\nQ: rewritten question",
+            f"Rewrite this question so it asks about {direction}. "
+            "Keep the same question type (e.g., birthplace, birth year, mentor, allergy, institution, invention, or API call), "
+            "but replace ALL specific names, places, institutions, devices, years, and numbers from the original question so NONE of them remain. "
+            "Output ONLY ONE line starting with 'Q: ' and ending with '?'.",
             f"Original question: {x['user']}\nOriginal answer: {x['target']}") for x in sources]
-        raws = batched_greedy_generate(model, tokenizer, prompts, device, batch_size=6, max_new_tokens=96)
+        raws = batched_greedy_generate(model, tokenizer, prompts, device, batch_size=6, max_new_tokens=72)
         candidates = []
         for src, raw in zip(sources, raws):
-            fields = {k.upper().strip(): v.strip().strip('`"') for line in raw.replace("**", "").splitlines()
-                      for k, sep, v in [line.partition(":")] if sep}
-            old, new, q = (fields.get(k, "") for k in ("OLD", "NEW", "Q"))
-            if not (_contains_phrase(src["user"], old) and new and not _contains_phrase(src["user"], new)):
+            cleaned = strip_thinking(raw).replace("**", "").strip()
+            q = ""
+            for line in cleaned.splitlines():
+                line_s = line.strip()
+                if line_s.upper().startswith("Q:"):
+                    q = line_s[2:].strip().strip('`"')
+                    break
+            if not q and "?" in cleaned:
+                q = cleaned.splitlines()[0].strip().strip('`"')
+            if "?" in q:
+                q = q.split("?", 1)[0].strip() + "?"
+            if not (15 <= len(q) <= 180 and q.endswith("?") and q.casefold() not in seen):
                 continue
-            if _contains_phrase(new, old) or _contains_phrase(old, new):
-                continue
-            # The teacher supplies the edit itself. Apply its literal substitution if the
-            # free-form restatement omitted the new name or repeated the original one.
-            if not _contains_phrase(q, new) or _contains_phrase(q, old):
-                q = re.sub(re.escape(old), lambda _: new, src["user"], flags=re.I)
-            if (not _contains_phrase(q, new) or _contains_phrase(q, old)
-                    or _contains_phrase(q, src["target"]) or not q.endswith("?") or q.casefold() in seen):
+            if q.casefold() == src["user"].casefold() or _has_forbidden_leak(q, src["user"], src["target"]):
                 continue
             seen.add(q.casefold())
             prompt = apply_chat_safe(tokenizer, [{"role": "system", "content": SYS_QA},
                 {"role": "user", "content": q}], add_generation_prompt=True, enable_thinking=False)
-            candidates.append((prompt, old, src["target"]))
+            candidates.append((prompt, src["user"], src["target"]))
+        if not candidates:
+            continue
         answers = batched_greedy_generate(model, tokenizer, [x[0] for x in candidates], device,
-                                          batch_size=6, max_new_tokens=16)
+                                          batch_size=8, max_new_tokens=10)
         round_kept = 0
-        round_cap = 12 if round_no == 0 else (24 - len(accepted))
-        for (prompt, old, target), answer in zip(candidates, answers):
-            if answer.strip() and not _contains_phrase(answer, old) and not _contains_phrase(answer, target):
-                accepted.append((prompt, answer))
-                round_kept += 1
-                if round_kept >= round_cap:
-                    break
-    return accepted[:24]
+        round_cap = (max_n // 2) if round_no == 0 else (max_n - len(accepted))
+        for (prompt, src_u, target), answer in zip(candidates, answers):
+            ans_c = strip_thinking(answer).strip()
+            ans_low = ans_c.lower()
+            if not ans_c or len(ans_c) > 80:
+                continue
+            if is_refusal_output(ans_c) or any(p in ans_low for p in ("does not have", "doesn't have", "not have a", "never.", "n/a")):
+                continue
+            if _contains_phrase(ans_c, target) or (set(_words(ans_c)) & forbidden_tokens):
+                continue
+            accepted.append((prompt, ans_c))
+            round_kept += 1
+            if round_kept >= round_cap:
+                break
+    return accepted[:max_n]
 
 
 def _sft_ckpt_path(spec: ModelSpec, doc_text: str, target_layers: List[int], tag: str = "") -> Path:

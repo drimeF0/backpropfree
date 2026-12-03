@@ -10,6 +10,7 @@ import ast
 import hashlib
 import json
 import math
+import re
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -40,6 +41,7 @@ from universal_eval import (
     SYS_QA,
     batched_greedy_generate,
     compute_conditional_logps,
+    is_refusal_output,
     safe_svd_lowrank,
 )
 from universal_sandbox import check_smoke_exercise, extract_python_code, run_code_in_sandbox, strip_thinking
@@ -486,6 +488,72 @@ def _tokenize_paired_oracle_student(
     return s_ids_t, s_msk_t, stu_pos, torch.tensor(tgt_ids, dtype=torch.long, device=device), ora_seqs, ora_pos
 
 
+@torch.no_grad()
+def _self_generated_generic_qa_negatives(
+    model: nn.Module,
+    tokenizer,
+    device: str,
+    max_n: int = 20,
+) -> List[Tuple[str, str]]:
+    """Generate generic world-knowledge & CS factual QA negatives purely from the base model (zero manual anchors)."""
+    categories = (
+        "world geography, countries, and capital cities",
+        "basic everyday math counts, geometry, and elementary science facts",
+        "famous classic literature, art, and historical inventors",
+        "standard Python built-in types, functions, and everyday programming concepts",
+    )
+    gen_prompts = [
+        apply_chat_safe(
+            tokenizer,
+            [
+                {"role": "system", "content": "You write crisp, unambiguous general-knowledge trivia questions."},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Write 6 diverse, short factual trivia questions about {cat}. "
+                        "Each question must have a clear 1-to-4-word answer and end with '?'. "
+                        "Output ONLY the 6 questions, one per line, with no numbering or answers."
+                    ),
+                },
+            ],
+            add_generation_prompt=True,
+            enable_thinking=False,
+        )
+        for cat in categories
+    ]
+    raw_qs = batched_greedy_generate(model, tokenizer, gen_prompts, device, batch_size=4, max_new_tokens=160)
+    questions: List[str] = []
+    seen = set()
+    for raw in raw_qs:
+        for ln in strip_thinking(raw).splitlines():
+            q = re.sub(r"^\s*(?:\d+[\.\)]\s*|[-*]\s*)", "", ln).strip()
+            if "?" in q:
+                q = q.split("?", 1)[0].strip() + "?"
+            if 14 <= len(q) <= 140 and q.endswith("?") and q.casefold() not in seen:
+                seen.add(q.casefold())
+                questions.append(q)
+    if not questions:
+        return []
+    qa_prompts = [
+        apply_chat_safe(
+            tokenizer,
+            [{"role": "system", "content": SYS_QA}, {"role": "user", "content": q}],
+            add_generation_prompt=True,
+            enable_thinking=False,
+        )
+        for q in questions
+    ]
+    answers = batched_greedy_generate(model, tokenizer, qa_prompts, device, batch_size=8, max_new_tokens=10)
+    out: List[Tuple[str, str]] = []
+    for p, a in zip(qa_prompts, answers):
+        ac = strip_thinking(a).strip()
+        if ac and len(ac) <= 64 and not is_refusal_output(ac):
+            out.append((p, ac))
+            if len(out) >= max_n:
+                break
+    return out
+
+
 def synthesize_oracle_distill_sft(
     model: nn.Module,
     tokenizer,
@@ -500,10 +568,10 @@ def synthesize_oracle_distill_sft(
     n_null_rank: int = 96,
     steps_inter: Optional[int] = None,
     steps_last: Optional[int] = None,
-    lambda_cal_hid: float = 14.0,
-    lambda_neg_hid: float = 22.0,
-    lambda_cal_kl: float = 7.0,
-    lambda_neg_kl: float = 9.0,
+    lambda_cal_hid: float = 10.0,
+    lambda_neg_hid: float = 18.0,
+    lambda_cal_kl: float = 6.0,
+    lambda_neg_kl: float = 8.0,
     lambda_reg: float = 0.0025,
     mock_module_name: Optional[str] = None,
     mock_module_source: Optional[str] = None,
@@ -520,14 +588,14 @@ def synthesize_oracle_distill_sft(
     d_model = spec.hidden_size
     is_large = d_model >= 2048
     if steps_inter is None:
-        steps_inter = 20 if is_large else 20
+        steps_inter = 22 if is_large else 22
     if steps_last is None:
         steps_last = 20 if is_large else 20
     fwd_bs = 4 if is_large else 12
     ora_bs = 1 if is_large else 4
     gen_bs = 8 if is_large else 16
 
-    ckpt_tag = "sft|v6_" + ORACLE_EXTRACTION_VERSION + "_" + _fingerprint([
+    ckpt_tag = "sft|v7_" + ORACLE_EXTRACTION_VERSION + "_" + _fingerprint([
         spec.model_id, mock_module_name, mock_module_source, cal_texts, r, lora_alpha, alpha_null,
         n_null_rank, steps_inter, steps_last, lambda_cal_hid, lambda_neg_hid,
         lambda_cal_kl, lambda_neg_kl, lambda_reg, torch.initial_seed(),
@@ -598,27 +666,33 @@ def synthesize_oracle_distill_sft(
         cal_pos = [[max(0, min(L - 1, int(k * L / 5))) for k in range(1, 5)] for L in cal_lens]
         tokenizer.padding_side = prev_side
 
-        generic = _extract_generic_neg_prompts_from_smoltalk(cal_texts[40:], tokenizer, max_n=16)
-        auto = _auto_negative_prompts(model, tokenizer, train_items, device)
-        generic_answers = batched_greedy_generate(model, tokenizer, generic, device, batch_size=gen_bs, max_new_tokens=16)
-        negatives = list(zip(generic, generic_answers)) + auto
-        ext_stats = {**ext_stats, "n_generic_negatives": len(generic), "n_auto_negatives": len(auto)}
+        generic_smol = _extract_generic_neg_prompts_from_smoltalk(cal_texts[40:], tokenizer, max_n=12)
+        generic_answers = batched_greedy_generate(model, tokenizer, generic_smol, device, batch_size=gen_bs, max_new_tokens=10)
+        generic_fact = _self_generated_generic_qa_negatives(model, tokenizer, device, max_n=20)
+        auto = _auto_negative_prompts(model, tokenizer, train_items, device, max_n=28)
+        negatives = list(zip(generic_smol, generic_answers)) + generic_fact + auto
+        ext_stats = {
+            **ext_stats,
+            "n_generic_smol": len(generic_smol),
+            "n_generic_fact": len(generic_fact),
+            "n_auto_negatives": len(auto),
+        }
         print(f"  [Oracle SFT data] {ext_stats}", flush=True)
 
         neg_seqs, neg_pos = [], []
         for p_str, gen_str in negatives:
             p_ids = tokenizer.encode(p_str, add_special_tokens=False)
             g_ids = tokenizer.encode(gen_str, add_special_tokens=False) or [int(tokenizer.eos_token_id)]
-            g_ids = g_ids[:16]
+            g_ids = g_ids[:10]
             neg_seqs.append(p_ids + g_ids)
             neg_pos.append(list(range(len(p_ids) - 1, len(p_ids) - 1 + len(g_ids))))
-        pools = [(len(generic), 0.30), (len(auto), 0.70)]
+        pools = [(len(generic_smol), 0.20), (len(generic_fact), 0.30), (len(auto), 0.50)]
         active_pools = [(c, pw) for c, pw in pools if c > 0]
         pw_sum = sum(pw for _, pw in active_pools) or 1.0
         query_weights = [(pw / pw_sum) / c for c, pw in active_pools for _ in range(c)]
         neg_w_list = []
         for w, pos in zip(query_weights, neg_pos):
-            tok_w = [3.0 if j == 0 else 1.0 for j in range(len(pos))]
+            tok_w = [4.0 if j == 0 else 1.0 for j in range(len(pos))]
             s_w = sum(tok_w)
             neg_w_list.extend([w * (tw / s_w) for tw in tok_w])
         negative_weights = torch.tensor(neg_w_list, dtype=torch.float32, device=device)
@@ -661,9 +735,9 @@ def synthesize_oracle_distill_sft(
         if is_large:
             torch.cuda.empty_cache()
 
-    lr_b_hid = 4.2e-3 * ((4096.0 / float(d_model)) ** 0.25)
+    lr_b_hid = 4.6e-3 * ((4096.0 / float(d_model)) ** 0.25)
     lr_b_ce = 2.8e-3 * ((4096.0 / float(d_model)) ** 0.25)
-    hid_scale = float(d_model) / 256.0
+    hid_scale = float(d_model) / 96.0
     m_stu = max(int(tgt_tok_ids.shape[0]), 1)
     m_cal = max(sum(len(p) for p in cal_pos), 1)
     opt_chunk = 2 if is_large else 8
@@ -710,9 +784,9 @@ def synthesize_oracle_distill_sft(
                     for hr in live:
                         hr.remove()
 
-            # Protect BOTH general smol-smoltalk (1.0x) AND ALL in-domain negative/sibling entities (3.5x) without truncation
+            # Protect BOTH general smol-smoltalk (1.0x) AND ALL in-domain negative/sibling entities (3.0x) without truncation
             _capture_acts(H_cal_in, cm_cal, pe_cal, tp_cal, cal_mask_bool, False, 1.0, cal_by_sp)
-            _capture_acts(H_neg_in, cm_neg, pe_neg, tp_neg, neg_boundary_pos, True, 3.5, neg_by_sp)
+            _capture_acts(H_neg_in, cm_neg, pe_neg, tp_neg, neg_boundary_pos, True, 3.0, neg_by_sp)
             _capture_acts(H_stu_in, cm_stu, pe_stu, tp_stu, stu_boundary_pos, True, 1.0, stu_by_sp)
 
             v_by_sp, c_by_sp, stu_acts = {}, {}, {}
@@ -872,7 +946,7 @@ def synthesize_oracle_distill_sft(
 
             torch.nn.utils.clip_grad_norm_(params_all, 1.0)
             opt.step()
-            if is_last and step >= 8 and last_task < 0.07 and last_neg < 0.012:
+            if is_last and step >= 12 and last_task < 0.03 and last_neg < 0.008:
                 break
 
         mgr.merge_and_freeze_layer(l_idx)

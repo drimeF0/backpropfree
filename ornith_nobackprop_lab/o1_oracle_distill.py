@@ -500,10 +500,10 @@ def synthesize_oracle_distill_sft(
     n_null_rank: int = 96,
     steps_inter: Optional[int] = None,
     steps_last: Optional[int] = None,
-    lambda_cal_hid: float = 6.0,
-    lambda_neg_hid: float = 10.0,
-    lambda_cal_kl: float = 5.0,
-    lambda_neg_kl: float = 4.5,
+    lambda_cal_hid: float = 14.0,
+    lambda_neg_hid: float = 22.0,
+    lambda_cal_kl: float = 7.0,
+    lambda_neg_kl: float = 9.0,
     lambda_reg: float = 0.0025,
     mock_module_name: Optional[str] = None,
     mock_module_source: Optional[str] = None,
@@ -520,14 +520,14 @@ def synthesize_oracle_distill_sft(
     d_model = spec.hidden_size
     is_large = d_model >= 2048
     if steps_inter is None:
-        steps_inter = 22 if is_large else 22
+        steps_inter = 20 if is_large else 20
     if steps_last is None:
         steps_last = 20 if is_large else 20
     fwd_bs = 4 if is_large else 12
     ora_bs = 1 if is_large else 4
     gen_bs = 8 if is_large else 16
 
-    ckpt_tag = "sft|v5_" + ORACLE_EXTRACTION_VERSION + "_" + _fingerprint([
+    ckpt_tag = "sft|v6_" + ORACLE_EXTRACTION_VERSION + "_" + _fingerprint([
         spec.model_id, mock_module_name, mock_module_source, cal_texts, r, lora_alpha, alpha_null,
         n_null_rank, steps_inter, steps_last, lambda_cal_hid, lambda_neg_hid,
         lambda_cal_kl, lambda_neg_kl, lambda_reg, torch.initial_seed(),
@@ -612,9 +612,10 @@ def synthesize_oracle_distill_sft(
             g_ids = g_ids[:16]
             neg_seqs.append(p_ids + g_ids)
             neg_pos.append(list(range(len(p_ids) - 1, len(p_ids) - 1 + len(g_ids))))
-        pools = [len(generic), len(auto)]
-        pool_count = sum(c > 0 for c in pools)
-        query_weights = [1.0 / (pool_count * c) for c in pools if c > 0 for _ in range(c)]
+        pools = [(len(generic), 0.30), (len(auto), 0.70)]
+        active_pools = [(c, pw) for c, pw in pools if c > 0]
+        pw_sum = sum(pw for _, pw in active_pools) or 1.0
+        query_weights = [(pw / pw_sum) / c for c, pw in active_pools for _ in range(c)]
         neg_w_list = []
         for w, pos in zip(query_weights, neg_pos):
             tok_w = [3.0 if j == 0 else 1.0 for j in range(len(pos))]
@@ -660,9 +661,9 @@ def synthesize_oracle_distill_sft(
         if is_large:
             torch.cuda.empty_cache()
 
-    lr_b_hid = 4.8e-3 * ((4096.0 / float(d_model)) ** 0.25)
+    lr_b_hid = 4.2e-3 * ((4096.0 / float(d_model)) ** 0.25)
     lr_b_ce = 2.8e-3 * ((4096.0 / float(d_model)) ** 0.25)
-    hid_scale = float(d_model) / 96.0
+    hid_scale = float(d_model) / 256.0
     m_stu = max(int(tgt_tok_ids.shape[0]), 1)
     m_cal = max(sum(len(p) for p in cal_pos), 1)
     opt_chunk = 2 if is_large else 8
@@ -709,9 +710,9 @@ def synthesize_oracle_distill_sft(
                     for hr in live:
                         hr.remove()
 
-            # Protect BOTH general smol-smoltalk (1.0x) AND ALL in-domain negative/sibling entities (2.5x) without truncation
+            # Protect BOTH general smol-smoltalk (1.0x) AND ALL in-domain negative/sibling entities (3.5x) without truncation
             _capture_acts(H_cal_in, cm_cal, pe_cal, tp_cal, cal_mask_bool, False, 1.0, cal_by_sp)
-            _capture_acts(H_neg_in, cm_neg, pe_neg, tp_neg, neg_boundary_pos, True, 2.5, neg_by_sp)
+            _capture_acts(H_neg_in, cm_neg, pe_neg, tp_neg, neg_boundary_pos, True, 3.5, neg_by_sp)
             _capture_acts(H_stu_in, cm_stu, pe_stu, tp_stu, stu_boundary_pos, True, 1.0, stu_by_sp)
 
             v_by_sp, c_by_sp, stu_acts = {}, {}, {}
@@ -862,10 +863,7 @@ def synthesize_oracle_distill_sft(
                             pts_n = pts_n + skip_neg[nt0:nt1]
                         lp_n = F.log_softmax(lm_head(lm_norm(pts_n)).float(), dim=-1)
                         pn_sl = p_neg_store[nt0:nt1].to(device=device, dtype=torch.float32)
-                        log_pn = pn_sl.clamp(min=1e-12).log()
-                        fwd_kl = (pn_sl * (log_pn - lp_n)).sum(dim=-1)
-                        rev_kl = (lp_n.exp() * (lp_n - log_pn)).sum(dim=-1)
-                        per_tok = 0.5 * (fwd_kl + rev_kl)
+                        per_tok = (pn_sl * (pn_sl.clamp(min=1e-12).log() - lp_n)).sum(dim=-1)
                         l_neg = (per_tok * negative_weights[nt0:nt1]).sum()
                         (lambda_neg_kl * l_neg).backward()
                     neg_acc += float(l_neg.item())

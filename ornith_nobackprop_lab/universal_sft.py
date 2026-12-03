@@ -778,7 +778,7 @@ def _auto_negative_prompts(model, tokenizer, items, device):
         if not sources or len(accepted) >= 24:
             break
         direction = (
-            "a well-known real-world subject or standard Python library"
+            "a well-known real-world person, organization, work, or standard Python library matching the entity type"
             if round_no == 0
             else "a completely different, unrelated fictional entity or invented module name"
         )

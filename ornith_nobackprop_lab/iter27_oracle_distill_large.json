@@ -1,0 +1,87 @@
+{
+  "42": {
+    "bio_logic": {
+      "domain_eval": {
+        "domain": "bio_logic",
+        "seed": 42,
+        "direct_acc": 0.8333,
+        "para_acc": 0.75,
+        "logic_1turn_acc": 0.4444,
+        "refusal_rate": 0.0,
+        "sibling_bleed": 0.8
+      },
+      "shared_retention": {
+        "real_anchors_acc": 0.96,
+        "real_fact_acc": 1.0,
+        "real_code_acc": 0.9,
+        "general_qa_raw_acc": 0.9833,
+        "retention_acc": 0.9833,
+        "kl_div": 0.042405
+      },
+      "synthesis": {
+        "method": "OracleDistill_LayerMatched_O1_SFT",
+        "target_layers": [
+          19,
+          23,
+          27,
+          31
+        ],
+        "loss_terms": 4,
+        "extraction": {
+          "code_candidates": 0,
+          "code_first_pass": 0,
+          "code_repaired": 0,
+          "n_reasoning_tasks": 5,
+          "n_qa_extracted": 48,
+          "n_qa_paraphrased": 19,
+          "n_code_verified": 0,
+          "n_raw_cont": 8,
+          "total_train_items": 80,
+          "n_generic_smol": 12,
+          "n_generic_fact": 20,
+          "n_auto_negatives": 28
+        },
+        "layer_logs": [
+          {
+            "layer": 19,
+            "mode": "oracle_hid",
+            "task_loss": 9.8153,
+            "raw_task": 0.4601,
+            "cal": 0.03807,
+            "neg": 0.05261
+          },
+          {
+            "layer": 23,
+            "mode": "oracle_hid",
+            "task_loss": 6.2462,
+            "raw_task": 0.2922,
+            "cal": 0.01583,
+            "neg": 0.01749
+          },
+          {
+            "layer": 27,
+            "mode": "oracle_hid",
+            "task_loss": 5.0788,
+            "raw_task": 0.2374,
+            "cal": 0.01156,
+            "neg": 0.01125
+          },
+          {
+            "layer": 31,
+            "mode": "readout_ce",
+            "task_loss": 0.0073,
+            "raw_task": 0.0073,
+            "cal": 0.00222,
+            "neg": 0.00776
+          }
+        ],
+        "elapsed_sec": 570.51,
+        "adapter_sha256": "752805013ceb7d636c2f11f1eb6110f00edbaba8ddc4eeae9a9166c628869ef4",
+        "checkpoint": "oracle_large_364cf576705c_19_23_27_31_sft|v7_oracle_smoke|v2_1de923b26ab207ef73ba.pt",
+        "extraction_version": "oracle_smoke|v2"
+      },
+      "activation_overhead_mib": 866.6,
+      "wall_time_sec": 570.64
+    }
+  }
+}

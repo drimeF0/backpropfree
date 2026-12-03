@@ -1,0 +1,168 @@
+{
+  "42": {
+    "bio_logic": {
+      "domain_eval": {
+        "domain": "bio_logic",
+        "seed": 42,
+        "direct_acc": 0.5833,
+        "para_acc": 0.625,
+        "logic_1turn_acc": 0.5556,
+        "refusal_rate": 0.0278,
+        "sibling_bleed": 0.9
+      },
+      "shared_retention": {
+        "real_anchors_acc": 0.8,
+        "real_fact_acc": 0.7333,
+        "real_code_acc": 0.9,
+        "general_qa_raw_acc": 0.9,
+        "retention_acc": 0.9,
+        "kl_div": 0.033634
+      },
+      "synthesis": {
+        "method": "OracleDistill_LayerMatched_O1_SFT",
+        "target_layers": [
+          19,
+          23,
+          27,
+          31
+        ],
+        "loss_terms": 4,
+        "extraction": {
+          "code_candidates": 0,
+          "code_first_pass": 0,
+          "code_repaired": 0,
+          "n_reasoning_tasks": 5,
+          "n_qa_extracted": 48,
+          "n_qa_paraphrased": 19,
+          "n_code_verified": 0,
+          "n_raw_cont": 8,
+          "total_train_items": 80,
+          "n_generic_negatives": 16,
+          "n_auto_negatives": 24
+        },
+        "layer_logs": [
+          {
+            "layer": 19,
+            "mode": "oracle_hid",
+            "task_loss": 7.3728,
+            "raw_task": 0.4562,
+            "cal": 0.03221,
+            "neg": 0.04205
+          },
+          {
+            "layer": 23,
+            "mode": "oracle_hid",
+            "task_loss": 4.8095,
+            "raw_task": 0.2971,
+            "cal": 0.01344,
+            "neg": 0.01559
+          },
+          {
+            "layer": 27,
+            "mode": "oracle_hid",
+            "task_loss": 4.1435,
+            "raw_task": 0.2568,
+            "cal": 0.0099,
+            "neg": 0.01095
+          },
+          {
+            "layer": 31,
+            "mode": "readout_ce",
+            "task_loss": 0.0173,
+            "raw_task": 0.0173,
+            "cal": 0.00291,
+            "neg": 0.01181
+          }
+        ],
+        "elapsed_sec": 461.64,
+        "adapter_sha256": "34d22d4bb813fcc1776feb4ab5085c3e8da2bd4116f7f9131044809b6111d755",
+        "checkpoint": "oracle_large_364cf576705c_19_23_27_31_sft|v4_oracle_smoke|v2_f7a412e16447d681f438.pt",
+        "extraction_version": "oracle_smoke|v2"
+      },
+      "activation_overhead_mib": 866.68,
+      "wall_time_sec": 461.77
+    },
+    "pop_culture": {
+      "domain_eval": {
+        "domain": "pop_culture",
+        "seed": 42,
+        "para_acc": 0.7,
+        "multihop_acc": 0.5,
+        "refusal_rate": 0.0,
+        "real_pop_acc": 0.4,
+        "sibling_bleed": 0.25
+      },
+      "shared_retention": {
+        "real_anchors_acc": 0.84,
+        "real_fact_acc": 0.8667,
+        "real_code_acc": 0.8,
+        "general_qa_raw_acc": 0.9833,
+        "retention_acc": 0.9833,
+        "kl_div": 0.043173
+      },
+      "synthesis": {
+        "method": "OracleDistill_LayerMatched_O1_SFT",
+        "target_layers": [
+          19,
+          23,
+          27,
+          31
+        ],
+        "loss_terms": 4,
+        "extraction": {
+          "code_candidates": 0,
+          "code_first_pass": 0,
+          "code_repaired": 0,
+          "n_reasoning_tasks": 5,
+          "n_qa_extracted": 48,
+          "n_qa_paraphrased": 22,
+          "n_code_verified": 0,
+          "n_raw_cont": 8,
+          "total_train_items": 83,
+          "n_generic_negatives": 16,
+          "n_auto_negatives": 24
+        },
+        "layer_logs": [
+          {
+            "layer": 19,
+            "mode": "oracle_hid",
+            "task_loss": 7.5418,
+            "raw_task": 0.4681,
+            "cal": 0.03249,
+            "neg": 0.04084
+          },
+          {
+            "layer": 23,
+            "mode": "oracle_hid",
+            "task_loss": 4.8768,
+            "raw_task": 0.3014,
+            "cal": 0.01398,
+            "neg": 0.01467
+          },
+          {
+            "layer": 27,
+            "mode": "oracle_hid",
+            "task_loss": 4.2014,
+            "raw_task": 0.2605,
+            "cal": 0.00986,
+            "neg": 0.00994
+          },
+          {
+            "layer": 31,
+            "mode": "readout_ce",
+            "task_loss": 0.0122,
+            "raw_task": 0.0122,
+            "cal": 0.00299,
+            "neg": 0.01165
+          }
+        ],
+        "elapsed_sec": 472.97,
+        "adapter_sha256": "262f0243113bc0357844027fb96e59752b4723725c75ff973ce176ad00275bd1",
+        "checkpoint": "oracle_large_060d822ffdd1_19_23_27_31_sft|v4_oracle_smoke|v2_f7a412e16447d681f438.pt",
+        "extraction_version": "oracle_smoke|v2"
+      },
+      "activation_overhead_mib": 795.8,
+      "wall_time_sec": 473.07
+    }
+  }
+}

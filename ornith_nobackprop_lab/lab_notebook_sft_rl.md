@@ -105,5 +105,13 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
 - **Iter 25 (Symmetric Jeffreys KL on `L_neg`, `hid_scale=d/96`)**:
   - `bio_logic` (`503.70s`, `ovh=931.01 MB`): `direct=0.6667`, `para=0.7500`, `logic_1turn=0.3333`, `bleed=0.9000`, `real_anchors=0.80`, `ret=0.8333`, `kl=0.041412`.
   - `pop_culture` (`506.57s`, `ovh=917.93 MB`): `para=0.6000`, `multihop=0.6667`, `real_pop=0.40`, `bleed=0.3750`, `real_anchors=0.76`, `ret=0.9167`, `kl=0.048719`.
-- **Iter 26 prep (`f565bac`, currently running on `9B seed=42`)**: Category-matched `round_no=0` auto-negatives, `70/30` auto-vs-generic negative pool weighting, forward KL on `L_neg`, `hid_scale=d/256` with stronger preservation (`lambda_cal_hid=14`, `lambda_neg_hid=22`, `lambda_cal_kl=7`, `lambda_neg_kl=9`, `3.5x` SVD `H_neg`).
+- **Iter 26 (`f565bac` -> `841ba9e`, `bio_logic` s42)**:
+  - Category-matched `round_no=0` auto-negatives, `70/30` auto-vs-generic negative pool weighting, forward KL on `L_neg`, `hid_scale=d/256` with `lambda_cal_hid=14`, `lambda_neg_hid=22`, `lambda_cal_kl=7`, `lambda_neg_kl=9`, `3.5x` SVD `H_neg`.
+  - `bio_logic` (`959.26s` incl. cold extraction, `ovh=1549.08 MB`): `direct=0.4167`, `para=0.6250`, `logic_1turn=0.4444`, `bleed=0.8000`, `real_anchors=0.84` (`real_fact=0.80`), `ret=0.8667`, `kl=0.031467`.
+  - **Diagnostic (`diag_iter26.py`)**: Identified two exact causes of bleed & retention drops: (1) `_auto_negative_prompts` kept original document entities (`Oakhaven`, `Vespera`, `Nordhavn`, `2015`, `12`) inside rewritten questions and retained refusal answers (`"does not have a sister"` -> model refused `direct_eval[9]`); (2) `smol-smoltalk` contains zero short `SYS_QA` world-knowledge questions, leaving capitals/counts/authors unprotected under `SYS_QA`.
+- **Iter 27 (`4d92600` -> `330c447`, `bio_logic` s42)**:
+  - Fixed `_auto_negative_prompts` (`universal_sft.py`: full-question rewrite, zero leaked item tokens, refusal filtering), added model-self-generated generic factual QA negatives (`_self_generated_generic_qa_negatives` in `o1_oracle_distill.py`, zero manual anchors), `4.0x` token-0 weighting on `g_ids[:10]`, `hid_scale=d/96`.
+  - `bio_logic` (`570.6s`, `ovh=866.6 MB`): **`direct=0.8333` (`+0.4166`!)**, **`para=0.7500`**, `logic_1turn=0.4444`, `refusal=0.0`, **`real_anchors=0.9600` (`real_fact=1.0000`!)**, **`ret=0.9833`**, `kl=0.042405`, `bleed=0.8000`.
+  - **Cached-checkpoint bleed diagnostic**: Real-world retention is now completely cured (`15/15 real_fact`, `59/60 general_qa`), while unseen fictional doctors still bled due to sparse fictional-entity coverage in `_auto_negative_prompts` and `smol-smoltalk` dominating `V_null`.
+- **Iter 28 (`de38753`, currently running on `bio_logic` s42)**: 3-round concrete-entity `_auto_negative_prompts`, `4.0x` `H_neg` SVD with `max_cal_rows = max(256, 512 - n_neg)`, and `lambda_neg_hid=24 / lambda_neg_kl=11`.
 

@@ -340,6 +340,321 @@
         "ovh_mb": 858.3,
         "wall_sec": 561.84
       }
+    },
+    "bio_logic": {
+      "rollout_stats": {
+        "n_tasks": 6,
+        "exact_per_task": [
+          0,
+          4,
+          0,
+          2,
+          2,
+          2
+        ],
+        "mean_reward_per_task": [
+          0.4625,
+          0.7937,
+          0.4437,
+          0.5687,
+          0.6438,
+          0.5687
+        ],
+        "n_exact_successes": 10,
+        "n_rollouts": 48,
+        "group_size": 8,
+        "mean_rollout_reward": 0.5802,
+        "non_trivial_groups": 6,
+        "hinted_tasks": 1,
+        "kept_trajectories": 48
+      },
+      "rollout_ovh_mb": 740.36,
+      "sft_baseline": {
+        "domain": {
+          "domain": "bio_logic",
+          "seed": 42,
+          "direct_acc": 0.3333,
+          "para_acc": 0.4583,
+          "logic_1turn_acc": 0.2222,
+          "refusal_rate": 0.0833,
+          "sibling_bleed": 0.7
+        },
+        "retention": {
+          "real_anchors_acc": 0.96,
+          "real_fact_acc": 1.0,
+          "real_code_acc": 0.9,
+          "general_qa_raw_acc": 0.9667,
+          "retention_acc": 0.9667,
+          "kl_div": 0.031495
+        }
+      },
+      "detached_dense_grpo": {
+        "domain": {
+          "domain": "bio_logic",
+          "seed": 42,
+          "direct_acc": 0.3333,
+          "para_acc": 0.4583,
+          "logic_1turn_acc": 0.3333,
+          "refusal_rate": 0.0556,
+          "sibling_bleed": 0.7
+        },
+        "retention": {
+          "real_anchors_acc": 0.96,
+          "real_fact_acc": 1.0,
+          "real_code_acc": 0.9,
+          "general_qa_raw_acc": 0.9667,
+          "retention_acc": 0.9667,
+          "kl_div": 0.033008
+        },
+        "diag": {
+          "method": "O1_Detached_GRPO",
+          "target_layers": [
+            23,
+            27,
+            31
+          ],
+          "loss_terms": 4,
+          "rollout_stats": {
+            "n_tasks": 6,
+            "exact_per_task": [
+              0,
+              4,
+              0,
+              2,
+              2,
+              2
+            ],
+            "mean_reward_per_task": [
+              0.4625,
+              0.7937,
+              0.4437,
+              0.5687,
+              0.6438,
+              0.5687
+            ],
+            "n_exact_successes": 10,
+            "n_rollouts": 48,
+            "group_size": 8,
+            "mean_rollout_reward": 0.5802,
+            "non_trivial_groups": 6,
+            "hinted_tasks": 1,
+            "kept_trajectories": 48
+          },
+          "layer_logs": [
+            {
+              "layer": 23,
+              "grpo_loss": -0.04542,
+              "cal_kl": 0.00021
+            },
+            {
+              "layer": 27,
+              "grpo_loss": -0.04752,
+              "cal_kl": 0.00108
+            },
+            {
+              "layer": 31,
+              "grpo_loss": -0.04865,
+              "cal_kl": 0.03037
+            }
+          ],
+          "elapsed_sec": 106.6
+        },
+        "ovh_mb": 1042.02,
+        "wall_sec": 106.61
+      },
+      "subspace_mezo_grpo": {
+        "domain": {
+          "domain": "bio_logic",
+          "seed": 42,
+          "direct_acc": 0.3333,
+          "para_acc": 0.4583,
+          "logic_1turn_acc": 0.2222,
+          "refusal_rate": 0.0833,
+          "sibling_bleed": 0.7
+        },
+        "retention": {
+          "real_anchors_acc": 0.96,
+          "real_fact_acc": 1.0,
+          "real_code_acc": 0.9,
+          "general_qa_raw_acc": 0.9667,
+          "retention_acc": 0.9667,
+          "kl_div": 0.031367
+        },
+        "diag": {
+          "method": "Subspace_MeZO_Joint_GRPO",
+          "target_layers": [
+            23,
+            27,
+            31
+          ],
+          "loss_terms": 4,
+          "n_params": 1536,
+          "accepted_steps": 6,
+          "rollout_stats": {
+            "n_tasks": 6,
+            "exact_per_task": [
+              0,
+              4,
+              0,
+              2,
+              2,
+              2
+            ],
+            "mean_reward_per_task": [
+              0.4625,
+              0.7937,
+              0.4437,
+              0.5687,
+              0.6438,
+              0.5687
+            ],
+            "n_exact_successes": 10,
+            "n_rollouts": 48,
+            "group_size": 8,
+            "mean_rollout_reward": 0.5802,
+            "non_trivial_groups": 6,
+            "hinted_tasks": 1,
+            "kept_trajectories": 48
+          },
+          "es_logs": [
+            {
+              "step": 0,
+              "J": -6e-05,
+              "pg": -0.0,
+              "cal_kl": 8e-05
+            },
+            {
+              "step": 1,
+              "J": 0.00024,
+              "cand_J": 0.00024,
+              "pg": 0.00057,
+              "cal_kl": 0.00043,
+              "accepted": true,
+              "lr": 0.08
+            },
+            {
+              "step": 2,
+              "J": 0.00034,
+              "cand_J": 0.00034,
+              "pg": 0.00083,
+              "cal_kl": 0.00064,
+              "accepted": true,
+              "lr": 0.005
+            },
+            {
+              "step": 3,
+              "J": 0.00039,
+              "cand_J": 0.00039,
+              "pg": 0.00092,
+              "cal_kl": 0.0007,
+              "accepted": true,
+              "lr": 0.08
+            },
+            {
+              "step": 4,
+              "J": 0.00039,
+              "cand_J": 0.00012,
+              "pg": 0.00074,
+              "cal_kl": 0.00081,
+              "accepted": false,
+              "lr": 0.0
+            },
+            {
+              "step": 5,
+              "J": 0.00044,
+              "cand_J": 0.00044,
+              "pg": 0.00082,
+              "cal_kl": 0.00049,
+              "accepted": true,
+              "lr": 0.08
+            },
+            {
+              "step": 6,
+              "J": 0.00044,
+              "cand_J": -3e-05,
+              "pg": 0.00038,
+              "cal_kl": 0.00054,
+              "accepted": false,
+              "lr": 0.0
+            },
+            {
+              "step": 7,
+              "J": 0.00044,
+              "cand_J": 0.00021,
+              "pg": 0.0007,
+              "cal_kl": 0.00063,
+              "accepted": false,
+              "lr": 0.0
+            },
+            {
+              "step": 8,
+              "J": 0.00065,
+              "cand_J": 0.00065,
+              "pg": 0.00111,
+              "cal_kl": 0.0006,
+              "accepted": true,
+              "lr": 0.08
+            },
+            {
+              "step": 9,
+              "J": 0.00065,
+              "cand_J": 0.00023,
+              "pg": 0.00068,
+              "cal_kl": 0.00059,
+              "accepted": false,
+              "lr": 0.0
+            },
+            {
+              "step": 10,
+              "J": 0.00065,
+              "cand_J": 0.00058,
+              "pg": 0.00103,
+              "cal_kl": 0.00057,
+              "accepted": false,
+              "lr": 0.0
+            },
+            {
+              "step": 11,
+              "J": 0.00065,
+              "cand_J": 0.00014,
+              "pg": 0.00049,
+              "cal_kl": 0.00044,
+              "accepted": false,
+              "lr": 0.0
+            },
+            {
+              "step": 12,
+              "J": 0.00065,
+              "cand_J": 0.00045,
+              "pg": 0.0009,
+              "cal_kl": 0.00057,
+              "accepted": false,
+              "lr": 0.0
+            },
+            {
+              "step": 13,
+              "J": 0.00083,
+              "cand_J": 0.00083,
+              "pg": 0.00126,
+              "cal_kl": 0.00056,
+              "accepted": true,
+              "lr": 0.04
+            },
+            {
+              "step": 14,
+              "J": 0.00083,
+              "cand_J": -1e-05,
+              "pg": 0.00058,
+              "cal_kl": 0.00076,
+              "accepted": false,
+              "lr": 0.0
+            }
+          ],
+          "elapsed_sec": 566.23
+        },
+        "ovh_mb": 936.87,
+        "wall_sec": 566.23
+      }
     }
   }
 }

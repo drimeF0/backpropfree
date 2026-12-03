@@ -214,11 +214,12 @@ def synthesize_o1_detached_grpo(
     lora_alpha: float = 16.0,
     alpha_null: float = 8.0,
     group_size: int = 8,
-    kl_beta: float = 0.04,
+    kl_beta: float = 0.02,
     clip_eps: float = 0.2,
-    lambda_cal_kl: float = 4.0,
+    lambda_cal_kl: float = 2.5,
     lambda_reg: float = 0.003,
-    steps_per_layer: int = 6,
+    steps_per_layer: int = 9,
+    lr_b_base: float = 2.4e-3,
     existing_mgr: Optional[UnifiedTransferManager] = None,
     seed: int = 42,
     precomputed_rollouts: Optional[Tuple[List[Dict[str, object]], Dict[str, object]]] = None,
@@ -310,7 +311,7 @@ def synthesize_o1_detached_grpo(
         if is_large:
             torch.cuda.empty_cache()
 
-    lr_b = 1.6e-3 * ((4096.0 / float(spec.hidden_size)) ** 0.25)
+    lr_b = lr_b_base * ((4096.0 / float(spec.hidden_size)) ** 0.25)
     m_cal = max(sum(len(p) for p in cal_pos), 1)
     opt_bs = 1 if is_large else 8
     cal_bs = 8 if is_large else 12

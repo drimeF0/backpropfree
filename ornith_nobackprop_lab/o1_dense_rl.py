@@ -289,12 +289,12 @@ def synthesize_subspace_mezo_rl(
     lora_alpha: float = 16.0,
     alpha_null: float = 8.0,
     group_size: int = 8,
-    kl_beta: float = 0.04,
+    kl_beta: float = 0.02,
     clip_eps: float = 0.2,
-    lambda_cal_kl: float = 4.0,
+    lambda_cal_kl: float = 0.75,
     n_es_steps: int = 14,
-    es_eps: float = 0.08,
-    es_lr: float = 0.22,
+    es_eps: float = 0.04,
+    es_lr: float = 0.04,
     existing_mgr: Optional[UnifiedTransferManager] = None,
     seed: int = 42,
     precomputed_rollouts: Optional[Tuple[List[Dict[str, object]], Dict[str, object]]] = None,
@@ -493,6 +493,8 @@ def synthesize_subspace_mezo_rl(
     gen = torch.Generator(device=device).manual_seed(seed + 777)
     j0, pg0, cal0 = _eval_joint_objective(M_mats)
     es_logs = [{"step": 0, "J": round(j0, 5), "pg": round(pg0, 5), "cal_kl": round(cal0, 5)}]
+    backtrack_lrs = (es_lr * 2.0, es_lr, es_lr * 0.375, es_lr * 0.125)
+    accepted_steps = 0
 
     for step in range(1, n_es_steps + 1):
         # Antithetic two-point ES with K=2 directions per step for low variance & speed
@@ -507,13 +509,31 @@ def synthesize_subspace_mezo_rl(
             for k in active_keys:
                 grad_est[k].add_(noise[k], alpha=coeff * 0.5)
         g_norm = math.sqrt(sum(float(grad_est[k].square().sum().item()) for k in active_keys))
-        step_scale = es_lr / max(g_norm, 1e-6) if g_norm > 1.0 else es_lr
-        cand_M = {k: (M_mats[k] + step_scale * grad_est[k]).clamp(-2.5, 2.5) for k in active_keys}
-        j_cand, pg_c, cal_c = _eval_joint_objective(cand_M)
-        if j_cand >= j0 and cal_c < 0.03:
-            M_mats = cand_M
-            j0 = j_cand
-        es_logs.append({"step": step, "J": round(j0, 5), "cand_J": round(j_cand, 5), "pg": round(pg_c, 5), "cal_kl": round(cal_c, 5)})
+        accepted = False
+        lr_used = 0.0
+        j_cand, pg_c, cal_c = j0, pg0, cal0
+        if g_norm > 1e-8:
+            unit_grad = {k: grad_est[k] / g_norm for k in active_keys}
+            for lr_try in backtrack_lrs:
+                cand_M = {k: (M_mats[k] + lr_try * unit_grad[k]).clamp(-2.5, 2.5) for k in active_keys}
+                j_try, pg_try, cal_try = _eval_joint_objective(cand_M)
+                j_cand, pg_c, cal_c = j_try, pg_try, cal_try
+                if j_try > j0 + 1e-7 and cal_try < 0.03:
+                    M_mats = cand_M
+                    j0, pg0, cal0 = j_try, pg_try, cal_try
+                    accepted = True
+                    lr_used = lr_try
+                    accepted_steps += 1
+                    break
+        es_logs.append({
+            "step": step,
+            "J": round(j0, 5),
+            "cand_J": round(j_cand, 5),
+            "pg": round(pg_c, 5),
+            "cal_kl": round(cal_c, 5),
+            "accepted": accepted,
+            "lr": round(lr_used, 4),
+        })
 
     _apply_M(M_mats)
     mgr.freeze_all()
@@ -523,6 +543,7 @@ def synthesize_subspace_mezo_rl(
         "target_layers": target_layers,
         "loss_terms": 4,
         "n_params": sum(m.numel() for m in M_mats.values()),
+        "accepted_steps": accepted_steps,
         "rollout_stats": r_stats,
         "es_logs": es_logs,
         "elapsed_sec": round(time.perf_counter() - t0, 2),

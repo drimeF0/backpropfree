@@ -42,7 +42,8 @@ def main() -> None:
     _ = get_shared_base_reference(model, tokenizer, spec, device)
     targets = _load_carto_targets(args.scale)
     sft_layers = list(targets["sft_layers"])
-    rl_layers = list(targets["rl_layers"])
+    raw_rl = list(targets["rl_layers"])
+    rl_layers = sorted(set(raw_rl[-2:] + [sft_layers[-1]])) if sft_layers[-1] not in raw_rl else raw_rl
 
     log_path = LAB_DIR / "experiments_sft_rl.jsonl"
     out_path = LAB_DIR / f"iter{args.iter}_dense_rl_{args.scale}.json"

@@ -568,10 +568,10 @@ def synthesize_oracle_distill_sft(
     n_null_rank: int = 96,
     steps_inter: Optional[int] = None,
     steps_last: Optional[int] = None,
-    lambda_cal_hid: float = 10.0,
-    lambda_neg_hid: float = 24.0,
+    lambda_cal_hid: float = 12.0,
+    lambda_neg_hid: float = 45.0,
     lambda_cal_kl: float = 6.0,
-    lambda_neg_kl: float = 11.0,
+    lambda_neg_kl: float = 12.0,
     lambda_reg: float = 0.0025,
     mock_module_name: Optional[str] = None,
     mock_module_source: Optional[str] = None,
@@ -595,7 +595,7 @@ def synthesize_oracle_distill_sft(
     ora_bs = 1 if is_large else 4
     gen_bs = 8 if is_large else 16
 
-    ckpt_tag = "sft|v8_" + ORACLE_EXTRACTION_VERSION + "_" + _fingerprint([
+    ckpt_tag = "sft|v9_" + ORACLE_EXTRACTION_VERSION + "_" + _fingerprint([
         spec.model_id, mock_module_name, mock_module_source, cal_texts, r, lora_alpha, alpha_null,
         n_null_rank, steps_inter, steps_last, lambda_cal_hid, lambda_neg_hid,
         lambda_cal_kl, lambda_neg_kl, lambda_reg, torch.initial_seed(),
@@ -682,10 +682,14 @@ def synthesize_oracle_distill_sft(
         neg_seqs, neg_pos = [], []
         for p_str, gen_str in negatives:
             p_ids = tokenizer.encode(p_str, add_special_tokens=False)
-            g_ids = tokenizer.encode(gen_str, add_special_tokens=False) or [int(tokenizer.eos_token_id)]
-            g_ids = g_ids[:10]
-            neg_seqs.append(p_ids + g_ids)
-            neg_pos.append(list(range(len(p_ids) - 1, len(p_ids) - 1 + len(g_ids))))
+            if gen_str:
+                g_ids = tokenizer.encode(gen_str, add_special_tokens=False) or [int(tokenizer.eos_token_id)]
+                g_ids = g_ids[:10]
+                neg_seqs.append(p_ids + g_ids)
+                neg_pos.append(list(range(len(p_ids) - 1, len(p_ids) - 1 + len(g_ids))))
+            else:
+                neg_seqs.append(p_ids)
+                neg_pos.append([len(p_ids) - 1])
         pools = [(len(generic_smol), 0.15), (len(generic_fact), 0.25), (len(auto), 0.60)]
         active_pools = [(c, pw) for c, pw in pools if c > 0]
         pw_sum = sum(pw for _, pw in active_pools) or 1.0
@@ -900,7 +904,10 @@ def synthesize_oracle_distill_sft(
                     pts_c = gather_positions(out_c, cal_pos[cs0:cs1])
                     if not is_last:
                         cb = H_cal_base[ct0:ct1]
-                        l_cal = hid_scale * ((pts_c.float() - cb).square().sum(dim=-1) / cb.square().sum(dim=-1).clamp_min(1.0)).sum() / float(m_cal)
+                        pred_c = pts_c.float()
+                        rel_c = (pred_c - cb).square().sum(dim=-1) / cb.square().sum(dim=-1).clamp_min(1.0)
+                        cos_c = 1.0 - F.cosine_similarity(pred_c, cb, dim=-1)
+                        l_cal = (0.75 * hid_scale * rel_c + 1.5 * cos_c).sum() / float(m_cal)
                         loss_c = lambda_cal_hid * l_cal
                     else:
                         if skip_cal is not None:
@@ -929,7 +936,10 @@ def synthesize_oracle_distill_sft(
                     pts_n = gather_positions(out_n, neg_pos[ns0:ns1])
                     if not is_last:
                         nb = H_neg_base[nt0:nt1]
-                        per_tok = hid_scale * (pts_n.float() - nb).square().sum(dim=-1) / nb.square().sum(dim=-1).clamp_min(1.0)
+                        pred_n = pts_n.float()
+                        rel_n = (pred_n - nb).square().sum(dim=-1) / nb.square().sum(dim=-1).clamp_min(1.0)
+                        cos_n = 1.0 - F.cosine_similarity(pred_n, nb, dim=-1)
+                        per_tok = 0.75 * hid_scale * rel_n + 1.5 * cos_n
                         l_neg = (per_tok * negative_weights[nt0:nt1]).sum()
                         (lambda_neg_hid * l_neg).backward()
                     else:

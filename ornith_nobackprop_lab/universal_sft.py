@@ -871,11 +871,12 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 40):
             ans_low = ans_c.lower()
             if not ans_c or len(ans_c) > 80 or ans_c.casefold() in q_str.casefold():
                 continue
-            if is_refusal_output(ans_c) or any(p in ans_low for p in _EXTRA_REFUSALS):
-                continue
             if _contains_phrase(ans_c, target) or (set(_words(ans_c)) & forbidden_tokens):
                 continue
-            accepted.append((prompt, ans_c))
+            is_ref = is_refusal_output(ans_c) or any(p in ans_low for p in _EXTRA_REFUSALS)
+            # If a clean rewritten question triggers a refusal, protect only its boundary token ("")
+            # rather than dropping the template or training on refusal phrasing.
+            accepted.append((prompt, "" if is_ref else ans_c))
             round_kept += 1
             if round_kept >= round_cap:
                 break

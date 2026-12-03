@@ -61,4 +61,26 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
 - **`bio_logic`**: `direct=0.4167`, `para=0.5417`, `logic_1turn=0.2222`, `bleed=0.70`, `real_anchors=0.92`, `ret=0.9667`, `kl=0.0321`, `ovh=1636.8 MB`, `t=918.7s`.
 - **`pop_culture`**: `para=0.40`, `multihop=0.1667`, `refusal=0.0`, `real_pop=0.40`, `bleed=0.375`, `real_anchors=0.88`, `ret=0.9167`, `kl=0.0388`, `ovh=1641.8 MB`, `t=901.5s`.
 
+---
+
+## Iteration 22 (Partial: `code_api`) — Dense Programmatic Shaping + Curriculum GRPO vs Joint Subspace-MeZO (`run_iter22_dense_rl.py`, 9B `seed=42`)
+
+### Results (`code_api`, `seed=42`)
+- **Pre-RL SFT Baseline** (`layers=[19, 23, 27, 31]`): `api_qa=0.125`, `code_pass1=0.3333` (`['runtime','runtime','runtime','ok','runtime','ok']`), `code_pass8=0.1667` (`[0,0,0,7,0,0]`), `neg_ctrl=0.8333`, `real_anchors=1.0`, `ret=1.0`, `kl=0.0161`.
+- **Dense-Curriculum Rollout Sampling** (`no_grad`, `ovh=852.63 MB`):
+  - **`11/48` exact successes** (`exact_per_task=[1, 0, 8, 1, 1, 0]`), `mean_rollout_reward=0.7146`, `non_trivial_groups=4/6`, `hinted_tasks=3`, `kept_trajectories=32`. Completely broke the sparse-reward `0/48` rollout bottleneck!
+- **Rule (a) Detached Dense-GRPO** (`rl_layers=[15, 19, 23, 27]`, `ovh=837.79 MB`, `t=89.72s`):
+  - `code_pass1=0.3333` (flat vs SFT), **`code_pass8=0.3333`** (`[0, 1, 0, 8, 0, 0]`, gained task 2 `[0->1]` and task 4 `[7->8]`), `neg_ctrl=0.8333`, `real_anchors=1.0`, `ret=1.0`, `kl=0.0184`.
+- **Rule (b) Pure `no_grad()` Subspace-MeZO GRPO** (`rl_layers=[15, 19, 23, 27]`, `2,048` params, `ovh=858.30 MB`, `t=561.84s`):
+  - `code_pass1=0.3333`, `code_pass8=0.1667` (`[0,0,0,7,0,0]`), `ret=1.0`, `kl=0.0161` (**0/14 ES steps accepted** — identical to SFT baseline).
+
+### Root-Cause Inspection of Iter 22 (`code_api`)
+1. **Why Subspace-MeZO accepted `0/14` steps (`es_logs`)**:
+   - At step 0, `J = -0.00031` (`pg=0.0`, `cal_kl=0.00008`). On all 14 steps, `es_lr = 0.22` in a 2-direction random projection jumped into `cal_kl = 0.0020–0.0034`, producing `-lambda_cal_kl * cal_kl ≈ -0.012` (`lambda_cal_kl = 4.0`) vs `pg ≈ -0.0007 .. +0.00049`, so `cand_J` (`-0.0079 .. -0.0138`) was **always** `< j0` (`-0.00031`).
+   - Fix: add backtracking line search (`es_lr` `[0.04, 0.015, 0.005]`), lower `lambda_cal_kl` (`0.5–1.0`), and include `L31` (or target `[23, 27, 31]`) to avoid `17`-layer forward passes (`561.8s`).
+2. **Why Detached Dense-GRPO only moved `Pass@8` (`0.1667 -> 0.3333`) and not `Pass@1`**:
+   - `rl_layers = [15, 19, 23, 27]` stops before `L31`, `steps_per_layer = 6` at `lr_b = 1.6e-3` gave tiny `grpo_loss ≈ -0.005`, and 4/6 SFT tasks still failed with `runtime` errors because `L19/L23/L27` SFT hidden alignment was under-scaled.
+3. **Remaining in Iter 22**: `bio_logic` and `pop_culture` on `9B seed=42` have not been run yet in `run_iter22_dense_rl.py`.
+
+
 

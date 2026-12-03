@@ -26,6 +26,7 @@ ornith_nobackprop_lab/bio_base_ref_*.json
 ornith_nobackprop_lab/universal_base_ref_*.json
 ornith_nobackprop_lab/smoltalk_cache_small.json
 ornith_nobackprop_lab/extraction_cache_*.json
+ornith_nobackprop_lab/oracle_extraction_cache_*.json
 ornith_nobackprop_lab/sft_ckpt_cache/
 ornith_nobackprop_lab/iter_*_details_*.json
 ornith_nobackprop_lab/biography_logic_partial.json

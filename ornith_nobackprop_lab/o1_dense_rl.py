@@ -292,9 +292,9 @@ def synthesize_subspace_mezo_rl(
     kl_beta: float = 0.02,
     clip_eps: float = 0.2,
     lambda_cal_kl: float = 0.75,
-    n_es_steps: int = 14,
+    n_es_steps: int = 10,
     es_eps: float = 0.04,
-    es_lr: float = 0.04,
+    es_lr: float = 0.08,
     existing_mgr: Optional[UnifiedTransferManager] = None,
     seed: int = 42,
     precomputed_rollouts: Optional[Tuple[List[Dict[str, object]], Dict[str, object]]] = None,
@@ -534,6 +534,8 @@ def synthesize_subspace_mezo_rl(
             "accepted": accepted,
             "lr": round(lr_used, 4),
         })
+        if step % 2 == 0 or accepted:
+            print(f"    [Subspace-MeZO step {step}/{n_es_steps}] {es_logs[-1]}", flush=True)
 
     _apply_M(M_mats)
     mgr.freeze_all()

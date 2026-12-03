@@ -520,14 +520,14 @@ def synthesize_oracle_distill_sft(
     d_model = spec.hidden_size
     is_large = d_model >= 2048
     if steps_inter is None:
-        steps_inter = 18 if is_large else 18
+        steps_inter = 24 if is_large else 24
     if steps_last is None:
         steps_last = 16 if is_large else 16
     fwd_bs = 4 if is_large else 12
     ora_bs = 1 if is_large else 4
     gen_bs = 8 if is_large else 16
 
-    ckpt_tag = ORACLE_EXTRACTION_VERSION + "_" + _fingerprint([
+    ckpt_tag = "sft|v3_" + ORACLE_EXTRACTION_VERSION + "_" + _fingerprint([
         spec.model_id, mock_module_name, mock_module_source, cal_texts, r, lora_alpha, alpha_null,
         n_null_rank, steps_inter, steps_last, lambda_cal_hid, lambda_neg_hid,
         lambda_cal_kl, lambda_neg_kl, lambda_reg, torch.initial_seed(),
@@ -615,7 +615,12 @@ def synthesize_oracle_distill_sft(
         pools = [len(generic), len(auto)]
         pool_count = sum(c > 0 for c in pools)
         query_weights = [1.0 / (pool_count * c) for c in pools if c > 0 for _ in range(c)]
-        negative_weights = torch.tensor([w / len(pos) for w, pos in zip(query_weights, neg_pos) for _ in pos], dtype=torch.float32, device=device)
+        neg_w_list = []
+        for w, pos in zip(query_weights, neg_pos):
+            tok_w = [3.0 if j == 0 else 1.0 for j in range(len(pos))]
+            s_w = sum(tok_w)
+            neg_w_list.extend([w * (tw / s_w) for tw in tok_w])
+        negative_weights = torch.tensor(neg_w_list, dtype=torch.float32, device=device)
 
         max_nl = max(len(s) for s in neg_seqs)
         neg_ids = torch.full((len(neg_seqs), max_nl), pad_id, dtype=torch.long, device=device)
@@ -655,8 +660,9 @@ def synthesize_oracle_distill_sft(
         if is_large:
             torch.cuda.empty_cache()
 
-    lr_b_hid = 3.6e-3 * ((4096.0 / float(d_model)) ** 0.25)
+    lr_b_hid = 5.4e-3 * ((4096.0 / float(d_model)) ** 0.25)
     lr_b_ce = 2.8e-3 * ((4096.0 / float(d_model)) ** 0.25)
+    hid_scale = float(d_model) / 64.0
     m_stu = max(int(tgt_tok_ids.shape[0]), 1)
     m_cal = max(sum(len(p) for p in cal_pos), 1)
     opt_chunk = 2 if is_large else 8
@@ -677,7 +683,8 @@ def synthesize_oracle_distill_sft(
             mgr.set_all_active(False)
             spaces = ("attn_in", "mixer_out", "mlp_in", "down_proj")
             hooks = [(sp, mgr.rep_module_for_space(l_idx, sp)) for sp in spaces]
-            acts_by_sp: Dict[str, List[torch.Tensor]] = {sp: [] for sp in spaces}
+            cal_by_sp: Dict[str, List[torch.Tensor]] = {sp: [] for sp in spaces}
+            neg_by_sp: Dict[str, List[torch.Tensor]] = {sp: [] for sp in spaces}
             stu_by_sp: Dict[str, List[torch.Tensor]] = {sp: [] for sp in spaces}
 
             def _capture_acts(h_b, cm_b, pe_b, tp_b, pos_or_mask, is_pos: bool, scale_w: float, dest: Dict[str, List[torch.Tensor]]):
@@ -702,16 +709,19 @@ def synthesize_oracle_distill_sft(
                     for hr in live:
                         hr.remove()
 
-            # Protect BOTH general smol-smoltalk (1.0x) AND in-domain negative/sibling entities (2.0x)
-            _capture_acts(H_cal_in, cm_cal, pe_cal, tp_cal, cal_mask_bool, False, 1.0, acts_by_sp)
-            _capture_acts(H_neg_in, cm_neg, pe_neg, tp_neg, neg_boundary_pos, True, 2.0, acts_by_sp)
+            # Protect BOTH general smol-smoltalk (1.0x) AND ALL in-domain negative/sibling entities (2.5x) without truncation
+            _capture_acts(H_cal_in, cm_cal, pe_cal, tp_cal, cal_mask_bool, False, 1.0, cal_by_sp)
+            _capture_acts(H_neg_in, cm_neg, pe_neg, tp_neg, neg_boundary_pos, True, 2.5, neg_by_sp)
             _capture_acts(H_stu_in, cm_stu, pe_stu, tp_stu, stu_boundary_pos, True, 1.0, stu_by_sp)
 
             v_by_sp, c_by_sp, stu_acts = {}, {}, {}
-            for sp, x_chunks in acts_by_sp.items():
-                x_all = torch.cat(x_chunks, dim=0)
-                if x_all.shape[0] > 768:
-                    x_all = x_all[:: max(1, x_all.shape[0] // 768)][:768]
+            for sp in spaces:
+                x_cal_cat = torch.cat(cal_by_sp[sp], dim=0)
+                x_neg_cat = torch.cat(neg_by_sp[sp], dim=0) if neg_by_sp[sp] else x_cal_cat.new_zeros((0, x_cal_cat.shape[1]))
+                max_cal_rows = max(256, 768 - x_neg_cat.shape[0])
+                if x_cal_cat.shape[0] > max_cal_rows:
+                    x_cal_cat = x_cal_cat[:: max(1, x_cal_cat.shape[0] // max_cal_rows)][:max_cal_rows]
+                x_all = torch.cat([x_cal_cat, x_neg_cat], dim=0)
                 x_gpu = x_all.to(device=device, dtype=torch.float32)
                 x_tilde = x_gpu / math.sqrt(max(x_gpu.shape[0], 1))
                 mean_var = max(float((x_tilde * x_tilde).sum().item()) / float(max(x_tilde.shape[1], 1)), 1e-8)
@@ -721,8 +731,9 @@ def synthesize_oracle_distill_sft(
                 v_by_sp[sp] = v_mat.half().detach()
                 c_by_sp[sp] = (1.0 - torch.rsqrt(1.0 + alpha_null * norm_eig)).float().detach()
                 stu_acts[sp] = torch.cat(stu_by_sp[sp], dim=0)
-                del x_gpu, x_tilde, sv, v_mat, norm_eig
-            acts_by_sp.clear()
+                del x_cal_cat, x_neg_cat, x_all, x_gpu, x_tilde, sv, v_mat, norm_eig
+            cal_by_sp.clear()
+            neg_by_sp.clear()
             stu_by_sp.clear()
 
             for idx_m, ((li, m_name), (_, _, sp)) in enumerate(mgr.mod_loc.items()):
@@ -767,12 +778,12 @@ def synthesize_oracle_distill_sft(
         opt = torch.optim.AdamW(opt_groups)
 
         n_steps = steps_last if is_last else steps_inter
-        last_task = last_cal = last_neg = 0.0
+        last_task = last_raw = last_cal = last_neg = 0.0
         for step in range(n_steps):
             opt.zero_grad(set_to_none=True)
 
             # Term 1: L_task (Oracle hidden alignment for intermediate layers; CE readout for final layer)
-            task_acc = 0.0
+            task_acc = raw_acc = 0.0
             tok_off = 0
             st_bs = (1 if is_large else 6) if is_last else opt_chunk
             for s0 in range(0, H_stu_in.shape[0], st_bs):
@@ -788,16 +799,18 @@ def synthesize_oracle_distill_sft(
                         tgt = H_ora_tgt[t0_i:t1_i]
                         rel_l2 = (pred - tgt).square().sum(dim=-1) / tgt.square().sum(dim=-1).clamp_min(1.0)
                         cos_d = 1.0 - F.cosine_similarity(pred, tgt, dim=-1)
-                        l_task = (0.75 * rel_l2 + 1.5 * cos_d).sum() / float(m_stu)
+                        l_task = (0.75 * hid_scale * rel_l2 + 1.5 * cos_d).sum() / float(m_stu)
+                        raw_acc += float((0.75 * rel_l2 + 1.5 * cos_d).sum().item()) / float(m_stu)
                     else:
                         if skip_stu is not None:
                             pts_s = pts_s + skip_stu[t0_i:t1_i]
                         logits_s = lm_head(lm_norm(pts_s)).float()
                         l_task = F.cross_entropy(logits_s, tgt_tok_ids[t0_i:t1_i], reduction="sum") / float(m_stu)
+                        raw_acc += float(l_task.item())
                     l_task.backward()
                     task_acc += float(l_task.item())
                 del out_s, pts_s, l_task
-            last_task = task_acc
+            last_task, last_raw = task_acc, raw_acc
 
             # Term 2 & 4: Calibration preservation + Frobenius Reg
             cal_off = 0
@@ -812,7 +825,7 @@ def synthesize_oracle_distill_sft(
                     pts_c = gather_positions(out_c, cal_pos[cs0:cs1])
                     if not is_last:
                         cb = H_cal_base[ct0:ct1]
-                        l_cal = ((pts_c.float() - cb).square().sum(dim=-1) / cb.square().sum(dim=-1).clamp_min(1.0)).sum() / float(m_cal)
+                        l_cal = hid_scale * ((pts_c.float() - cb).square().sum(dim=-1) / cb.square().sum(dim=-1).clamp_min(1.0)).sum() / float(m_cal)
                         loss_c = lambda_cal_hid * l_cal
                     else:
                         if skip_cal is not None:
@@ -841,7 +854,7 @@ def synthesize_oracle_distill_sft(
                     pts_n = gather_positions(out_n, neg_pos[ns0:ns1])
                     if not is_last:
                         nb = H_neg_base[nt0:nt1]
-                        per_tok = (pts_n.float() - nb).square().sum(dim=-1) / nb.square().sum(dim=-1).clamp_min(1.0)
+                        per_tok = hid_scale * (pts_n.float() - nb).square().sum(dim=-1) / nb.square().sum(dim=-1).clamp_min(1.0)
                         l_neg = (per_tok * negative_weights[nt0:nt1]).sum()
                         (lambda_neg_hid * l_neg).backward()
                     else:
@@ -871,6 +884,7 @@ def synthesize_oracle_distill_sft(
             "layer": l_idx,
             "mode": "readout_ce" if is_last else "oracle_hid",
             "task_loss": round(last_task, 4),
+            "raw_task": round(last_raw, 4),
             "cal": round(last_cal, 5),
             "neg": round(last_neg, 5),
         })

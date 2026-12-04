@@ -133,6 +133,10 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
   - **Root-Cause Breakthrough (`diag_iter31.py`)**:
     - Layer subsets: `[19, 23]` `0.167/bleed=0.10` -> `[19, 23, 27]` `0.500/bleed=0.30` (down from `0.70`!) -> `[19, 23, 27, 31]` `0.667/bleed=0.70` (removing `H_neg` from `L31` `precond_V` caused `L31` to jump bleed `+0.40`).
     - Hidden-state L2 shift diagnostic (`||H_edit - H_base|| / ||H_base||`) proved `BIO_SIB` shifts **`78–82%` as much as `DIRECT`** at every layer (`L19: 0.406 vs 0.521`, `L23: 0.566 vs 0.728`, `L27: 0.566 vs 0.724`, `L31: 0.608 vs 0.742`) even while `L_neg` on `AUTO` is `0.004–0.007`. Why: `_auto_negative_prompts` paraphrased questions instead of keeping minimal-pair templates, so `V_null` and `L_neg` did not isolate the subject-identity direction from the shared question-template subspace.
+  - **Subspace & Reverse-KL Diagnostics (`test_minimal_pair_subspace.py`, `test_subspace_gate.py`, `test_l31_bleed_cure.py`)**:
+    - Confirmed in `d=12288` (`down_proj`), even exact `QR_neg(N=25)+Cal` leaves `||A * x_sib|| / ||A * x_dir|| ≈ 0.85–1.19` at step 0, proving linear subspace projection alone on ~25–50 prompts cannot isolate unseen sibling entities; nonlinear layer gating + logit-space penalty against injected mass (`KL(P_edit || P_base)`) is required.
+    - First `L31` sweep on top of cached Iter 31 `[19, 23, 27]` (`vnull_neg=False`, `rev_w=0.65`, `lam_neg=14.0`): **`sibling_bleed` dropped `0.70 -> 0.40`** (`direct=0.7500`, `para=0.6667`, `real_anchors=0.9600`, `real_fact=1.0000`, `ret=0.9833`, `kl=0.026856`). Running remaining `rev_w=0.80` & `vnull_neg=True` sweeps now.
+
 
 
 

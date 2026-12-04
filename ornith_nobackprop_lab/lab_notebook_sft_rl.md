@@ -127,5 +127,12 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
   - Diverse non-repeating `_auto_negative_prompts` (`max_n=48`, 20 rotating cultural/style cues, stochastic rewrites, entity anti-repetition filter -> `48/48` unique entities, `44` concrete answers, `4` boundary-`""`), `raw_cont` downweighted (`0.15x` intermediate hidden, `0.50x` readout CE), `n_null_rank=144`, `hid_scale=d/128`, `L31` `precond_V` built from `cal` only (`lambda_neg_kl=24.0`, `steps_last=26`).
   - `bio_logic` (`797.3s`, `ovh=942.1 MB`): **`direct=0.7500`** (`+0.1667`), **`para=0.7500`** (`+0.0833`), `logic_1turn=0.2222`, `refusal=0.0`, **`sibling_bleed=0.6000`** (`0.70 -> 0.60`), **`real_anchors=0.9600` (`real_fact=1.0000`)**, **`ret=0.9833`**, **`kl=0.029225`**.
   - **Layer ablation (`diag_iter30.py`)**: `[19]` `0.083/0.042/bleed=0.0` -> `[19, 23]` `0.250/0.250/bleed=0.10` -> `[19, 23, 27]` `0.333/0.625/bleed=0.50` -> `[31]` alone `0.0/0.0/0.0` -> `[19, 23, 27, 31]` `0.750/0.750/bleed=0.60`. Proves `L27` (`H_oracle` hidden alignment) is the exact layer driving `bleed` from `0.10 -> 0.50`, and `AUTO[10..47]` skewed toward long/detail `qa_items` rather than `mentor/allergy/sister/invent/birth_year` templates.
+- **Iter 31 (`33458df` -> `839befe`, `bio_logic` s42)**:
+  - Round-robin uncovered-first ordering in `_auto_negative_prompts` (`max_n=54`, English-only filter -> `54/54` unique English counterfactuals), `hid_scale=d/192`, `lambda_neg_hid=60.0`, `lambda_neg_kl=28.0`.
+  - `bio_logic` (`791.1s`, `ovh=912.0 MB`): `direct=0.6667`, `para=0.6250`, `logic_1turn=0.2222`, `bleed=0.7000`, `real_anchors=0.9600` (`real_fact=1.0000`), `ret=0.9667`, `kl=0.025622`.
+  - **Root-Cause Breakthrough (`diag_iter31.py`)**:
+    - Layer subsets: `[19, 23]` `0.167/bleed=0.10` -> `[19, 23, 27]` `0.500/bleed=0.30` (down from `0.70`!) -> `[19, 23, 27, 31]` `0.667/bleed=0.70` (removing `H_neg` from `L31` `precond_V` caused `L31` to jump bleed `+0.40`).
+    - Hidden-state L2 shift diagnostic (`||H_edit - H_base|| / ||H_base||`) proved `BIO_SIB` shifts **`78–82%` as much as `DIRECT`** at every layer (`L19: 0.406 vs 0.521`, `L23: 0.566 vs 0.728`, `L27: 0.566 vs 0.724`, `L31: 0.608 vs 0.742`) even while `L_neg` on `AUTO` is `0.004–0.007`. Why: `_auto_negative_prompts` paraphrased questions instead of keeping minimal-pair templates, so `V_null` and `L_neg` did not isolate the subject-identity direction from the shared question-template subspace.
+
 
 

@@ -850,6 +850,7 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
         return outs
 
     accepted, seen = [], set()
+    covered_counts = [0] * len(sources)
     used_fictional_ents = {"elara", "thorne", "vance", "aria", "lyra", "vogel"}
     round_specs = [
         (
@@ -876,23 +877,25 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
     for round_no, (direction, round_cap_base, is_fictional) in enumerate(round_specs):
         if not sources or len(accepted) >= max_n:
             break
+        src_order = sorted(range(len(sources)), key=lambda i: (covered_counts[i], (i + round_no * 11) % len(sources)))
+        ordered_sources = [(i, sources[i]) for i in src_order]
         prompts = []
-        for idx, x in enumerate(sources):
+        for idx, (_, x) in enumerate(ordered_sources):
             style = _STYLE_CUES[(idx + round_no * 7) % len(_STYLE_CUES)]
             style_hint = f"Use a {style}-inspired ordinary name/entity. " if is_fictional else ""
             prompts.append(
                 _instructor_prompt(
                     tokenizer,
-                    f"Rewrite this question so it asks about {direction}. {style_hint}"
+                    f"Rewrite this question in English so it asks about {direction}. {style_hint}"
                     "Preserve the question structure and type, replacing ALL specific names, places, institutions, works, years, and numbers with concrete new ones so NONE of the original ones remain. "
                     "NEVER use bracket placeholders like [Person] or [City]. "
-                    "Output ONLY ONE line starting with 'Q: ' and ending with '?'.",
+                    "Output ONLY ONE English line starting with 'Q: ' and ending with '?'.",
                     f"Original question: {x['user']}\nOriginal answer: {x['target']}",
                 )
             )
         raws = _sample_rewrites(prompts, round_no) if is_fictional else batched_greedy_generate(model, tokenizer, prompts, device, batch_size=6, max_new_tokens=72)
         candidates = []
-        for src, raw in zip(sources, raws):
+        for (src_idx, src), raw in zip(ordered_sources, raws):
             cleaned = strip_thinking(raw).replace("**", "").strip()
             q = ""
             for line in cleaned.splitlines():
@@ -906,7 +909,10 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
                 q = q.split("?", 1)[0].strip() + "?"
             if not (15 <= len(q) <= 180 and q.endswith("?") and q.casefold() not in seen):
                 continue
-            if any(ch in q for ch in "[]<>") or "fictional" in q.casefold() or q.casefold() == src["user"].casefold():
+            q_low = q.casefold()
+            if (any(ch in q for ch in "[]<>¿") or "fictional" in q_low or q_low == src["user"].casefold()
+                    or not q.split()[0].isascii()
+                    or q_low.startswith(("wie ", "wer ", "was ", "wo ", "at qué", "en qué", "cuál ", "quel "))):
                 continue
             if _has_forbidden_leak(q, src["user"], src["target"]):
                 continue
@@ -915,15 +921,15 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
             ents = set(_entity_tokens(q))
             if is_fictional and (not ents or (ents & used_fictional_ents)):
                 continue
-            seen.add(q.casefold())
+            seen.add(q_low)
             if is_fictional:
                 used_fictional_ents.update(ents)
             prompt = apply_chat_safe(tokenizer, [{"role": "system", "content": SYS_QA},
                 {"role": "user", "content": q}], add_generation_prompt=True, enable_thinking=False)
-            candidates.append((prompt, q, src["target"]))
+            candidates.append((src_idx, prompt, q, src["target"]))
         if not candidates:
             continue
-        answers = batched_greedy_generate(model, tokenizer, [x[0] for x in candidates], device,
+        answers = batched_greedy_generate(model, tokenizer, [x[1] for x in candidates], device,
                                           batch_size=8, max_new_tokens=10)
         round_kept = 0
         round_cap = min(round_cap_base, max_n - len(accepted))
@@ -932,7 +938,7 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
             "i don't know", "do not know", "insufficient", "please specify", "too vague",
             "not specified", "cannot determine",
         )
-        for (prompt, q_str, target), answer in zip(candidates, answers):
+        for (src_idx, prompt, q_str, target), answer in zip(candidates, answers):
             ans_c = strip_thinking(answer).strip()
             ans_low = ans_c.lower()
             if not ans_c or len(ans_c) > 80 or ans_c.casefold() in q_str.casefold():
@@ -941,6 +947,7 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
                 continue
             is_ref = is_refusal_output(ans_c) or any(p in ans_low for p in _EXTRA_REFUSALS)
             accepted.append((prompt, "" if is_ref else ans_c))
+            covered_counts[src_idx] += 1
             round_kept += 1
             if round_kept >= round_cap:
                 break

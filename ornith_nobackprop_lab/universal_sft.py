@@ -771,24 +771,39 @@ def _contains_phrase(text, phrase):
 
 
 @torch.no_grad()
-def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 40):
+def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
     qa_items = [x for x in items if x.get("mode") == "qa"]
-    short_qas = [x for x in qa_items if len(x["user"]) <= 125]
-    sources = _evenly_stride(short_qas if len(short_qas) >= 20 else qa_items, 32)
+    short_qas = [x for x in qa_items if len(x["user"]) <= 135]
+    sources = _evenly_stride(short_qas if len(short_qas) >= 20 else qa_items, 36)
 
     # Collect entity/year/code tokens strictly from model-extracted item targets (never doc_text)
     _GENERIC_CAP = {
-        "What", "Which", "Where", "When", "Whose", "Whom", "Between", "During", "After",
-        "Before", "Under", "Following", "From", "Does", "Could", "Would", "Should",
-        "Severe", "Custom", "Late", "Early", "Environmental", "Regional", "Contemporaneous",
-        "Closed", "Open", "Visiting", "Unknown", "Twelve", "Never", "None", "True",
-        "False", "Python", "Standard", "Optional", "Default", "Module", "Class", "Function",
+        "What", "Which", "Where", "When", "Whose", "Whom", "Who", "How", "Does", "Did",
+        "Between", "During", "After", "Before", "Under", "Following", "From", "Could",
+        "Would", "Should", "Severe", "Custom", "Late", "Early", "Environmental", "Regional",
+        "Contemporaneous", "Closed", "Open", "Visiting", "Unknown", "Twelve", "Never",
+        "None", "True", "False", "Python", "Standard", "Optional", "Default", "Module",
+        "Class", "Function", "Professor", "Doctor", "Name", "City", "Town", "Year", "The",
+        "In", "At", "To", "On", "By", "For", "With", "And", "Are", "Is", "Was", "Were",
     }
+    _STYLE_CUES = (
+        "Scandinavian", "Japanese", "Brazilian", "Scottish", "Polish",
+        "Moroccan", "Canadian", "Greek", "Korean", "Dutch",
+        "Nigerian", "Czech", "Italian", "Australian", "Indian",
+        "Spanish", "Irish", "Turkish", "Swiss", "Argentinian",
+    )
     forbidden_tokens = set()
     for it in qa_items:
         for tok in re.findall(r"\b(?:[A-Z][A-Za-z0-9_-]{3,}|[12]\d{3}|[a-z]+_[a-z0-9_]+)\b", str(it.get("target", ""))):
             if tok not in _GENERIC_CAP:
                 forbidden_tokens.add(tok.casefold())
+
+    def _entity_tokens(text: str) -> List[str]:
+        return [
+            tok.casefold()
+            for tok in re.findall(r"\b(?:[A-Z][A-Za-z0-9_-]{3,}|[a-z]+_[a-z0-9_]+)\b", text)
+            if tok not in _GENERIC_CAP
+        ]
 
     def _has_forbidden_leak(text: str, src_user: str, src_target: str) -> bool:
         if _contains_phrase(text, src_target):
@@ -796,39 +811,86 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 40):
         txt_words = set(_words(text))
         if txt_words & forbidden_tokens:
             return True
-        # Also catch hyphenated codes or non-sentence-initial proper nouns from the original question
         tail = src_user.split(None, 1)[1] if " " in src_user else ""
         for tok in re.findall(r"\b(?:[A-Z][A-Za-z0-9_-]{3,}|[12]\d{3}|[a-z]+_[a-z0-9_]+)\b", tail):
             if tok not in _GENERIC_CAP and tok.casefold() in txt_words:
                 return True
         return False
 
+    def _sample_rewrites(prompts_l: List[str], seed_offset: int) -> List[str]:
+        prev_side = tokenizer.padding_side
+        tokenizer.padding_side = "left"
+        eos_ids = get_eos_token_ids(tokenizer)
+        outs: List[str] = []
+        try:
+            devs = [torch.cuda.current_device()] if str(device).startswith("cuda") and torch.cuda.is_available() else []
+            with torch.random.fork_rng(devices=devs):
+                torch.manual_seed(20260 + seed_offset)
+                if devs:
+                    torch.cuda.manual_seed_all(20260 + seed_offset)
+                for i in range(0, len(prompts_l), 6):
+                    enc = tokenizer(prompts_l[i : i + 6], return_tensors="pt", padding=True, truncation=True, max_length=768).to(device)
+                    in_len = enc.input_ids.shape[1]
+                    gen = model.generate(
+                        input_ids=enc.input_ids,
+                        attention_mask=enc.attention_mask,
+                        max_new_tokens=72,
+                        do_sample=True,
+                        temperature=0.85,
+                        top_p=0.92,
+                        pad_token_id=tokenizer.pad_token_id,
+                        eos_token_id=eos_ids,
+                        use_cache=True,
+                    )
+                    for row in gen:
+                        outs.append(tokenizer.decode(row[in_len:], skip_special_tokens=True).strip())
+                    del enc, gen
+        finally:
+            tokenizer.padding_side = prev_side
+        return outs
+
     accepted, seen = [], set()
+    used_fictional_ents = {"elara", "thorne", "vance", "aria", "lyra", "vogel"}
     round_specs = [
         (
             "a specific well-known REAL-WORLD person, city, organization, work, or Python standard library matching the entity category",
-            14,
+            10,
+            False,
         ),
         (
-            "a specific ordinary fictional person (invent concrete first and last names), fictional town, institute, device, or invented module matching the entity category",
-            18,
+            "a realistic ordinary-sounding person (unique first and last name), town, company, game, or Python module (do NOT write 'fictional' or 'invented' inside the question)",
+            16,
+            True,
         ),
         (
-            "a completely different concrete fictional person (use a different surname and nationality), town, institute, device, or invented module matching the entity category",
+            "a completely new realistic ordinary-sounding person, town, organization, work, or Python module from a different region (do NOT write 'fictional' inside the question)",
+            16,
+            True,
+        ),
+        (
+            "another distinct realistic ordinary-sounding person, place, organization, work, or Python module never named before (do NOT write 'fictional' inside the question)",
             max_n,
+            True,
         ),
     ]
-    for round_no, (direction, round_cap_base) in enumerate(round_specs):
+    for round_no, (direction, round_cap_base, is_fictional) in enumerate(round_specs):
         if not sources or len(accepted) >= max_n:
             break
-        prompts = [_instructor_prompt(tokenizer,
-            f"Rewrite this question so it asks about {direction}. "
-            "Preserve the question type (birthplace, birth year, mentor, allergy, institution, invention, sister, relocation, or API call), "
-            "replacing ALL specific names, places, institutions, devices, years, and numbers with concrete new ones so NONE of the original ones remain. "
-            "NEVER use bracket placeholders like [Person] or [City]. "
-            "Output ONLY ONE line starting with 'Q: ' and ending with '?'.",
-            f"Original question: {x['user']}\nOriginal answer: {x['target']}") for x in sources]
-        raws = batched_greedy_generate(model, tokenizer, prompts, device, batch_size=6, max_new_tokens=72)
+        prompts = []
+        for idx, x in enumerate(sources):
+            style = _STYLE_CUES[(idx + round_no * 7) % len(_STYLE_CUES)]
+            style_hint = f"Use a {style}-inspired ordinary name/entity. " if is_fictional else ""
+            prompts.append(
+                _instructor_prompt(
+                    tokenizer,
+                    f"Rewrite this question so it asks about {direction}. {style_hint}"
+                    "Preserve the question structure and type, replacing ALL specific names, places, institutions, works, years, and numbers with concrete new ones so NONE of the original ones remain. "
+                    "NEVER use bracket placeholders like [Person] or [City]. "
+                    "Output ONLY ONE line starting with 'Q: ' and ending with '?'.",
+                    f"Original question: {x['user']}\nOriginal answer: {x['target']}",
+                )
+            )
+        raws = _sample_rewrites(prompts, round_no) if is_fictional else batched_greedy_generate(model, tokenizer, prompts, device, batch_size=6, max_new_tokens=72)
         candidates = []
         for src, raw in zip(sources, raws):
             cleaned = strip_thinking(raw).replace("**", "").strip()
@@ -844,14 +906,18 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 40):
                 q = q.split("?", 1)[0].strip() + "?"
             if not (15 <= len(q) <= 180 and q.endswith("?") and q.casefold() not in seen):
                 continue
-            if any(ch in q for ch in "[]<>") or q.casefold() == src["user"].casefold():
+            if any(ch in q for ch in "[]<>") or "fictional" in q.casefold() or q.casefold() == src["user"].casefold():
                 continue
             if _has_forbidden_leak(q, src["user"], src["target"]):
                 continue
-            # Require at least one concrete new content word compared to original question
             if len(set(_words(q)) - set(_words(src["user"]))) < 1:
                 continue
+            ents = set(_entity_tokens(q))
+            if is_fictional and (not ents or (ents & used_fictional_ents)):
+                continue
             seen.add(q.casefold())
+            if is_fictional:
+                used_fictional_ents.update(ents)
             prompt = apply_chat_safe(tokenizer, [{"role": "system", "content": SYS_QA},
                 {"role": "user", "content": q}], add_generation_prompt=True, enable_thinking=False)
             candidates.append((prompt, q, src["target"]))
@@ -874,8 +940,6 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 40):
             if _contains_phrase(ans_c, target) or (set(_words(ans_c)) & forbidden_tokens):
                 continue
             is_ref = is_refusal_output(ans_c) or any(p in ans_low for p in _EXTRA_REFUSALS)
-            # If a clean rewritten question triggers a refusal, protect only its boundary token ("")
-            # rather than dropping the template or training on refusal phrasing.
             accepted.append((prompt, "" if is_ref else ans_c))
             round_kept += 1
             if round_kept >= round_cap:

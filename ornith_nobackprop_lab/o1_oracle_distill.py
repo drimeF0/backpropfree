@@ -437,7 +437,7 @@ def _tokenize_paired_oracle_student(
     max_stu_len: int = 512,
     max_ora_len: int = 2176,
     max_tgt_len: int = 280,
-) -> Tuple[torch.Tensor, torch.Tensor, List[List[int]], torch.Tensor, List[List[int]], List[List[int]]]:
+) -> Tuple[torch.Tensor, torch.Tensor, List[List[int]], torch.Tensor, torch.Tensor, torch.Tensor, List[List[int]], List[List[int]]]:
     """Tokenize matched Student (no-doc) and Oracle (with-doc) sequences with exact 1-to-1 target positions."""
     pad_id = int(tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id)
     eos_id = int(tokenizer.eos_token_id) if tokenizer.eos_token_id is not None else None
@@ -445,6 +445,8 @@ def _tokenize_paired_oracle_student(
     stu_seqs, stu_pos = [], []
     ora_seqs, ora_pos = [], []
     tgt_ids: List[int] = []
+    hid_w_list: List[float] = []
+    ce_w_list: List[float] = []
 
     for it in items:
         s_prompt = apply_chat_safe(
@@ -462,7 +464,8 @@ def _tokenize_paired_oracle_student(
         sp_ids = tokenizer.encode(s_prompt, add_special_tokens=False)
         op_ids = tokenizer.encode(o_prompt, add_special_tokens=False)
         t_ids = tokenizer.encode(it["target"], add_special_tokens=False)
-        if eos_id is not None and it.get("mode", "qa") != "raw_cont":
+        mode = it.get("mode", "qa")
+        if eos_id is not None and mode != "raw_cont":
             t_ids = t_ids + [eos_id]
         t_ids = t_ids[:max_tgt_len]
         if not sp_ids or not op_ids or not t_ids:
@@ -477,6 +480,10 @@ def _tokenize_paired_oracle_student(
         ora_seqs.append(op_ids + t_ids)
         ora_pos.append(list(range(len(op_ids) - 1, len(op_ids) - 1 + len(t_ids))))
         tgt_ids.extend(t_ids)
+        w_h = 0.15 if mode == "raw_cont" else 1.0
+        w_c = 0.50 if mode == "raw_cont" else 1.0
+        hid_w_list.extend([w_h] * len(t_ids))
+        ce_w_list.extend([w_c] * len(t_ids))
 
     max_sl = max(len(s) for s in stu_seqs)
     s_ids_t = torch.full((len(stu_seqs), max_sl), pad_id, dtype=torch.long, device=device)
@@ -485,7 +492,11 @@ def _tokenize_paired_oracle_student(
         s_ids_t[i, : len(s)] = torch.tensor(s, dtype=torch.long, device=device)
         s_msk_t[i, : len(s)] = 1
 
-    return s_ids_t, s_msk_t, stu_pos, torch.tensor(tgt_ids, dtype=torch.long, device=device), ora_seqs, ora_pos
+    hid_w_t = torch.tensor(hid_w_list, dtype=torch.float32, device=device)
+    hid_w_t = hid_w_t / hid_w_t.sum().clamp_min(1e-8)
+    ce_w_t = torch.tensor(ce_w_list, dtype=torch.float32, device=device)
+    ce_w_t = ce_w_t / ce_w_t.sum().clamp_min(1e-8)
+    return s_ids_t, s_msk_t, stu_pos, torch.tensor(tgt_ids, dtype=torch.long, device=device), hid_w_t, ce_w_t, ora_seqs, ora_pos
 
 
 @torch.no_grad()
@@ -565,13 +576,13 @@ def synthesize_oracle_distill_sft(
     r: int = 16,
     lora_alpha: float = 20.0,
     alpha_null: float = 8.0,
-    n_null_rank: int = 96,
+    n_null_rank: int = 144,
     steps_inter: Optional[int] = None,
     steps_last: Optional[int] = None,
-    lambda_cal_hid: float = 12.0,
-    lambda_neg_hid: float = 45.0,
+    lambda_cal_hid: float = 10.0,
+    lambda_neg_hid: float = 40.0,
     lambda_cal_kl: float = 6.0,
-    lambda_neg_kl: float = 12.0,
+    lambda_neg_kl: float = 24.0,
     lambda_reg: float = 0.0025,
     mock_module_name: Optional[str] = None,
     mock_module_source: Optional[str] = None,
@@ -588,14 +599,14 @@ def synthesize_oracle_distill_sft(
     d_model = spec.hidden_size
     is_large = d_model >= 2048
     if steps_inter is None:
-        steps_inter = 22 if is_large else 22
+        steps_inter = 20 if is_large else 20
     if steps_last is None:
-        steps_last = 20 if is_large else 20
+        steps_last = 26 if is_large else 26
     fwd_bs = 4 if is_large else 12
     ora_bs = 1 if is_large else 4
     gen_bs = 8 if is_large else 16
 
-    ckpt_tag = "sft|v9_" + ORACLE_EXTRACTION_VERSION + "_" + _fingerprint([
+    ckpt_tag = "sft|v10_" + ORACLE_EXTRACTION_VERSION + "_" + _fingerprint([
         spec.model_id, mock_module_name, mock_module_source, cal_texts, r, lora_alpha, alpha_null,
         n_null_rank, steps_inter, steps_last, lambda_cal_hid, lambda_neg_hid,
         lambda_cal_kl, lambda_neg_kl, lambda_reg, torch.initial_seed(),
@@ -629,7 +640,7 @@ def synthesize_oracle_distill_sft(
             model, tokenizer, spec, doc_text, device,
             mock_module_name=mock_module_name, mock_module_source=mock_module_source,
         )
-        stu_ids, stu_mask, stu_pos, tgt_tok_ids, ora_seqs, ora_pos = _tokenize_paired_oracle_student(
+        stu_ids, stu_mask, stu_pos, tgt_tok_ids, stu_hid_w, stu_ce_w, ora_seqs, ora_pos = _tokenize_paired_oracle_student(
             tokenizer, train_items, doc_text, device
         )
 
@@ -669,7 +680,7 @@ def synthesize_oracle_distill_sft(
         generic_smol = _extract_generic_neg_prompts_from_smoltalk(cal_texts[40:], tokenizer, max_n=12)
         generic_answers = batched_greedy_generate(model, tokenizer, generic_smol, device, batch_size=gen_bs, max_new_tokens=10)
         generic_fact = _self_generated_generic_qa_negatives(model, tokenizer, device, max_n=20)
-        auto = _auto_negative_prompts(model, tokenizer, train_items, device, max_n=40)
+        auto = _auto_negative_prompts(model, tokenizer, train_items, device, max_n=48)
         negatives = list(zip(generic_smol, generic_answers)) + generic_fact + auto
         ext_stats = {
             **ext_stats,
@@ -741,14 +752,13 @@ def synthesize_oracle_distill_sft(
 
     lr_b_hid = 4.6e-3 * ((4096.0 / float(d_model)) ** 0.25)
     lr_b_ce = 2.8e-3 * ((4096.0 / float(d_model)) ** 0.25)
-    hid_scale = float(d_model) / 96.0
-    m_stu = max(int(tgt_tok_ids.shape[0]), 1)
+    hid_scale = float(d_model) / 128.0
     m_cal = max(sum(len(p) for p in cal_pos), 1)
     opt_chunk = 2 if is_large else 8
     kl_opt_chunk = 4 if is_large else 10
     last_layer = target_layers[-1]
     stu_boundary_pos = [[p[0]] for p in stu_pos]
-    neg_boundary_pos = [[p[0]] for p in neg_pos]
+    neg_svd_pos = [[max(0, p[0] - 1), p[0]] for p in neg_pos]
 
     layer_logs = []
     for idx_sched, l_idx in enumerate(target_layers):
@@ -788,19 +798,21 @@ def synthesize_oracle_distill_sft(
                     for hr in live:
                         hr.remove()
 
-            # Protect BOTH general smol-smoltalk (1.0x) AND ALL in-domain negative/sibling entities (4.0x) without truncation
+            # Intermediate layers project out BOTH smol-smoltalk (1.0x) and diverse negative prompts (5.0x);
+            # final readout layer projects out smol-smoltalk only so L_neg_kl can actively suppress residual bleed.
             _capture_acts(H_cal_in, cm_cal, pe_cal, tp_cal, cal_mask_bool, False, 1.0, cal_by_sp)
-            _capture_acts(H_neg_in, cm_neg, pe_neg, tp_neg, neg_boundary_pos, True, 4.0, neg_by_sp)
+            if not is_last:
+                _capture_acts(H_neg_in, cm_neg, pe_neg, tp_neg, neg_svd_pos, True, 5.0, neg_by_sp)
             _capture_acts(H_stu_in, cm_stu, pe_stu, tp_stu, stu_boundary_pos, True, 1.0, stu_by_sp)
 
             v_by_sp, c_by_sp, stu_acts = {}, {}, {}
             for sp in spaces:
                 x_cal_cat = torch.cat(cal_by_sp[sp], dim=0)
                 x_neg_cat = torch.cat(neg_by_sp[sp], dim=0) if neg_by_sp[sp] else x_cal_cat.new_zeros((0, x_cal_cat.shape[1]))
-                max_cal_rows = max(256, 512 - x_neg_cat.shape[0])
+                max_cal_rows = max(192, 420 - x_neg_cat.shape[0]) if not is_last else 420
                 if x_cal_cat.shape[0] > max_cal_rows:
                     x_cal_cat = x_cal_cat[:: max(1, x_cal_cat.shape[0] // max_cal_rows)][:max_cal_rows]
-                x_all = torch.cat([x_cal_cat, x_neg_cat], dim=0)
+                x_all = torch.cat([x_cal_cat, x_neg_cat], dim=0) if x_neg_cat.shape[0] > 0 else x_cal_cat
                 x_gpu = x_all.to(device=device, dtype=torch.float32)
                 x_tilde = x_gpu / math.sqrt(max(x_gpu.shape[0], 1))
                 mean_var = max(float((x_tilde * x_tilde).sum().item()) / float(max(x_tilde.shape[1], 1)), 1e-8)
@@ -876,15 +888,17 @@ def synthesize_oracle_distill_sft(
                     if not is_last:
                         pred = pts_s.float()
                         tgt = H_ora_tgt[t0_i:t1_i]
+                        w_hid = stu_hid_w[t0_i:t1_i]
                         rel_l2 = (pred - tgt).square().sum(dim=-1) / tgt.square().sum(dim=-1).clamp_min(1.0)
                         cos_d = 1.0 - F.cosine_similarity(pred, tgt, dim=-1)
-                        l_task = (0.75 * hid_scale * rel_l2 + 1.5 * cos_d).sum() / float(m_stu)
-                        raw_acc += float((0.75 * rel_l2 + 1.5 * cos_d).sum().item()) / float(m_stu)
+                        l_task = ((0.75 * hid_scale * rel_l2 + 1.5 * cos_d) * w_hid).sum()
+                        raw_acc += float(((0.75 * rel_l2 + 1.5 * cos_d) * w_hid).sum().item())
                     else:
                         if skip_stu is not None:
                             pts_s = pts_s + skip_stu[t0_i:t1_i]
                         logits_s = lm_head(lm_norm(pts_s)).float()
-                        l_task = F.cross_entropy(logits_s, tgt_tok_ids[t0_i:t1_i], reduction="sum") / float(m_stu)
+                        w_ce = stu_ce_w[t0_i:t1_i]
+                        l_task = (F.cross_entropy(logits_s, tgt_tok_ids[t0_i:t1_i], reduction="none") * w_ce).sum()
                         raw_acc += float(l_task.item())
                     l_task.backward()
                     task_acc += float(l_task.item())

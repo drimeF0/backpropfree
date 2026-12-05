@@ -774,7 +774,7 @@ def _contains_phrase(text, phrase):
 def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
     qa_items = [x for x in items if x.get("mode") == "qa"]
     short_qas = [x for x in qa_items if len(x["user"]) <= 135]
-    sources = _evenly_stride(short_qas if len(short_qas) >= 20 else qa_items, 36)
+    sources = _evenly_stride(short_qas if len(short_qas) >= 20 else qa_items, 48)
 
     # Collect entity/year/code tokens strictly from model-extracted item targets (never doc_text)
     _GENERIC_CAP = {
@@ -783,7 +783,8 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
         "Would", "Should", "Severe", "Custom", "Late", "Early", "Environmental", "Regional",
         "Contemporaneous", "Closed", "Open", "Visiting", "Unknown", "Twelve", "Never",
         "None", "True", "False", "Python", "Standard", "Optional", "Default", "Module",
-        "Class", "Function", "Professor", "Doctor", "Name", "City", "Town", "Year", "The",
+        "Class", "Function", "Professor", "Doctor", "Prof", "Lord", "Lady", "King",
+        "Queen", "Saint", "Name", "City", "Town", "Year", "The",
         "In", "At", "To", "On", "By", "For", "With", "And", "Are", "Is", "Was", "Were",
     }
     _STYLE_CUES = (
@@ -794,7 +795,7 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
     )
     forbidden_tokens = set()
     for it in qa_items:
-        for tok in re.findall(r"\b(?:[A-Z][A-Za-z0-9_-]{3,}|[12]\d{3}|[a-z]+_[a-z0-9_]+)\b", str(it.get("target", ""))):
+        for tok in re.findall(r"\b(?:[A-Z][A-Za-z0-9_]{3,}|[12]\d{3}|[a-z]+_[a-z0-9_]+)\b", str(it.get("target", ""))):
             if tok not in _GENERIC_CAP:
                 forbidden_tokens.add(tok.casefold())
 
@@ -855,17 +856,17 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
     round_specs = [
         (
             "a specific well-known REAL-WORLD person, city, organization, work, or Python standard library matching the entity category",
-            10,
+            8,
             False,
         ),
         (
-            "a realistic ordinary-sounding person (unique first and last name), town, company, game, or Python module (do NOT write 'fictional' or 'invented' inside the question)",
-            16,
+            "a realistic ordinary-sounding person (first and last name), town, company, game, or Python module (do NOT write 'fictional' or 'invented' inside the question)",
+            18,
             True,
         ),
         (
             "a completely new realistic ordinary-sounding person, town, organization, work, or Python module from a different region (do NOT write 'fictional' inside the question)",
-            16,
+            18,
             True,
         ),
         (
@@ -886,11 +887,13 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
             prompts.append(
                 _instructor_prompt(
                     tokenizer,
-                    f"Rewrite this question in English so it asks about {direction}. {style_hint}"
-                    "Preserve the question structure and type, replacing ALL specific names, places, institutions, works, years, and numbers with concrete new ones so NONE of the original ones remain. "
-                    "NEVER use bracket placeholders like [Person] or [City]. "
+                    "Create a minimal-pair negative control question in English by replacing ONLY the specific subject, person, place, organization, work, year, or module name(s) in the original question with "
+                    f"{direction}. {style_hint}"
+                    "CRITICAL: Keep the exact wording, titles (such as 'Dr.' or 'Prof.'), prepositions, verb tense, and grammatical template IDENTICAL word-for-word. "
+                    "Do NOT add extra clauses, professions, locations, or adjectives. "
+                    "Replace any remaining specific names/years/identifiers from the original so NONE remain, and NEVER use bracket placeholders like [Person]. "
                     "Output ONLY ONE English line starting with 'Q: ' and ending with '?'.",
-                    f"Original question: {x['user']}\nOriginal answer: {x['target']}",
+                    f"Original question: {x['user']}",
                 )
             )
         raws = _sample_rewrites(prompts, round_no) if is_fictional else batched_greedy_generate(model, tokenizer, prompts, device, batch_size=6, max_new_tokens=72)
@@ -916,10 +919,15 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
                 continue
             if _has_forbidden_leak(q, src["user"], src["target"]):
                 continue
-            if len(set(_words(q)) - set(_words(src["user"]))) < 1:
+            src_words, q_words = _words(src["user"]), _words(q)
+            if len(set(q_words) - set(src_words)) < 1:
+                continue
+            if len(q_words) > max(len(src_words) + 4, int(len(src_words) * 1.45)) or len(q_words) < max(4, int(len(src_words) * 0.65)):
+                continue
+            if len(src_words) >= 5 and len(set(q_words) & set(src_words)) < 2:
                 continue
             ents = set(_entity_tokens(q))
-            if is_fictional and (not ents or (ents & used_fictional_ents)):
+            if is_fictional and (ents & used_fictional_ents):
                 continue
             seen.add(q_low)
             if is_fictional:

@@ -856,21 +856,26 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
     round_specs = [
         (
             "a specific well-known REAL-WORLD person, city, organization, work, or Python standard library matching the entity category",
-            8,
+            10,
             False,
         ),
         (
             "a realistic ordinary-sounding person (first and last name), town, company, game, or Python module (do NOT write 'fictional' or 'invented' inside the question)",
-            24,
+            44,
             True,
         ),
         (
             "a completely new realistic ordinary-sounding person, town, organization, work, or Python module from a different region (do NOT write 'fictional' inside the question)",
-            24,
+            44,
             True,
         ),
         (
             "another distinct realistic ordinary-sounding person, place, organization, work, or Python module never named before (do NOT write 'fictional' inside the question)",
+            44,
+            True,
+        ),
+        (
+            "yet another distinct realistic ordinary-sounding person, place, organization, work, or Python module from an underrepresented region (do NOT write 'fictional' inside the question)",
             max_n,
             True,
         ),

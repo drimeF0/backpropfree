@@ -889,7 +889,7 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
                     tokenizer,
                     "Create a minimal-pair negative control question in English by replacing ONLY the specific subject, person, place, organization, work, year, or module name(s) in the original question with "
                     f"{direction}. {style_hint}"
-                    "CRITICAL: Keep the exact wording, titles (preserve 'Dr.' as 'Dr.' and 'Prof.' as 'Prof.' if present), prepositions, verb tense, and grammatical template IDENTICAL word-for-word. "
+                    "CRITICAL: Keep the exact wording, honorifics/titles, prepositions, verb tense, and grammatical template IDENTICAL word-for-word. "
                     "Do NOT add extra clauses, professions, locations, or adjectives. "
                     "Replace any remaining specific names/years/identifiers from the original so NONE remain, and NEVER use bracket placeholders like [Person]. "
                     "Output ONLY ONE English line starting with 'Q: ' and ending with '?'.",

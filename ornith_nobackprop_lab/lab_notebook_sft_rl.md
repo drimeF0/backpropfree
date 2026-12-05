@@ -162,3 +162,9 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
 
 
 
+### Iter 33b — L31 `ce_w=1.0` & Domain-Neutral Cleanup (`universal_sft.py`, cached Iter 33 `[19,23,27]`)
+- Removed literal `'Dr.'`/`'Prof.'` hint from `_auto_negative_prompts` in `universal_sft.py`, replacing it with domain-neutral `"honorifics/titles"`.
+- Tested on cached Iter 33 `[19, 23, 27]` (`l31_entry_cache_iter33.pt`, `bio_logic s42`):
+  - `all_ce1_nkl150_nhid100` (`ce_w=1.0, ora_w=0.10, lam_nkl=150, lam_nhid=100, rev_w=0.92, steps=28`): `direct=0.5000, para=0.4167, logic_1turn=0.2222, refusal=0.0278, bleed=0.1000, real_anchors=1.00, ret=1.0000, kl=0.024877`, `ce=0.220` (`t=360.8s`).
+  - `nodown_ce1_nkl150_nhid100`: `direct=0.3333, para=0.4583, bleed=0.0000, real_anchors=0.96, ret=1.0000, kl=0.024188`, `ce=0.208` (`t=345.3s`).
+- Observation: `bleed <= 0.10` and `kl ~ 0.024-0.025`, `ret = 1.00`, but `ce` still stalled at `~0.21-0.22` due to strong `100*lnhid + 150*RevKL` opposing minimal-pair tokens at `steps=28`. Testing `ce_w=1.8, lam_nkl=120, lam_nhid=50, rev_w=0.90, steps=36` before expanding across all 3 domains.

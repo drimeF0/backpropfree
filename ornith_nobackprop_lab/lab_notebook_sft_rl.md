@@ -155,6 +155,9 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
     - `ce1_hid0.15_neg140`: `direct=0.5000, para=0.6250, logic=0.3333, bleed=0.3000` (`0.50 -> 0.30`!), `real_anchors=1.00, ret=0.9833`.
     - `ce0.35_hid0.25_neg180`: `direct=0.5833, para=0.6250, logic=0.2222, bleed=0.3000`, `real_anchors=0.96, ret=1.0000`.
     - `ce0.15_hid0.30_neg180`: `direct=0.3333, para=0.5833, logic=0.2222, bleed=0.3000`, `real_anchors=1.00, ret=0.9833`.
+- **Iter 33 (`2fdcb75`, `bio_logic` s42)**:
+  - Title-preserving 76-neg minimal-pair `_auto_negative_prompts`, `hid_scale=d/128`, `n_null_rank=160`, `lambda_neg_hid=180`, `L31` `0.65*CE + 0.15*H_ora` + `100*RevKL(0.90) + 220*H_neg`.
+  - `bio_logic` (`850.3s`, `ovh=962.66 MB`): `direct=0.5000`, `para=0.5000`, `logic_1turn=0.2222`, `refusal=0.0278`, **`sibling_bleed=0.3000`**, **`real_anchors=0.9600` (`real_fact=1.00`)**, **`ret=0.9833`**, **`kl=0.020474`**. `L31` `raw_ce=0.2392` under-converged under `last_neg_hid_w=220`.
 
 
 

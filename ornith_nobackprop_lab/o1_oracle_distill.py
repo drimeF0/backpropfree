@@ -576,25 +576,28 @@ def synthesize_oracle_distill_sft(
     r: int = 16,
     lora_alpha: float = 20.0,
     alpha_null: float = 8.0,
-    n_null_rank: int = 144,
+    n_null_rank: int = 160,
     steps_inter: Optional[int] = None,
     steps_last: Optional[int] = None,
     lambda_cal_hid: float = 10.0,
-    lambda_neg_hid: float = 140.0,
+    lambda_neg_hid: float = 180.0,
     lambda_cal_kl: float = 10.0,
-    lambda_neg_kl: float = 45.0,
-    lambda_reg: float = 0.01,
-    neg_rev_w: float = 0.85,
+    lambda_neg_kl: float = 100.0,
+    lambda_reg: float = 0.012,
+    neg_rev_w: float = 0.90,
     vnull_neg_last: bool = True,
     neg_svd_weight: float = 10.0,
-    hid_scale_div: float = 192.0,
+    hid_scale_div: float = 128.0,
     lr_b_ce_base: float = 2.2e-3,
+    last_ce_w: float = 0.65,
+    last_hid_w: float = 0.15,
+    last_neg_hid_w: float = 220.0,
     mock_module_name: Optional[str] = None,
     mock_module_source: Optional[str] = None,
     save_sft_cache: bool = False,
     use_sft_cache: bool = False,
 ) -> Tuple[UnifiedTransferManager, Dict[str, object]]:
-    """Layer-Matched Oracle Hidden Distillation (intermediate layers) + Readout CE/KL (last layer)."""
+    """Layer-Matched Oracle Hidden Distillation (intermediate layers) + Readout CE/KL+Hid (last layer)."""
     t0 = time.perf_counter()
     layers = get_layers(model)
     n_layers = len(layers)
@@ -606,16 +609,17 @@ def synthesize_oracle_distill_sft(
     if steps_inter is None:
         steps_inter = 20 if is_large else 20
     if steps_last is None:
-        steps_last = 22 if is_large else 22
+        steps_last = 24 if is_large else 24
     fwd_bs = 4 if is_large else 12
     ora_bs = 1 if is_large else 4
     gen_bs = 8 if is_large else 16
 
-    ckpt_tag = "sft|v12_" + ORACLE_EXTRACTION_VERSION + "_" + _fingerprint([
+    ckpt_tag = "sft|v13_" + ORACLE_EXTRACTION_VERSION + "_" + _fingerprint([
         spec.model_id, mock_module_name, mock_module_source, cal_texts, r, lora_alpha, alpha_null,
         n_null_rank, steps_inter, steps_last, lambda_cal_hid, lambda_neg_hid,
         lambda_cal_kl, lambda_neg_kl, lambda_reg, neg_rev_w, vnull_neg_last,
-        neg_svd_weight, hid_scale_div, lr_b_ce_base, torch.initial_seed(),
+        neg_svd_weight, hid_scale_div, lr_b_ce_base, last_ce_w, last_hid_w,
+        last_neg_hid_w, torch.initial_seed(),
     ])
     ckpt_dir = LAB_DIR / "sft_ckpt_cache"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -686,7 +690,7 @@ def synthesize_oracle_distill_sft(
         generic_smol = _extract_generic_neg_prompts_from_smoltalk(cal_texts[40:], tokenizer, max_n=12)
         generic_answers = batched_greedy_generate(model, tokenizer, generic_smol, device, batch_size=gen_bs, max_new_tokens=10)
         generic_fact = _self_generated_generic_qa_negatives(model, tokenizer, device, max_n=20)
-        auto = _auto_negative_prompts(model, tokenizer, train_items, device, max_n=54)
+        auto = _auto_negative_prompts(model, tokenizer, train_items, device, max_n=76)
         negatives = list(zip(generic_smol, generic_answers)) + generic_fact + auto
         ext_stats = {
             **ext_stats,
@@ -844,15 +848,14 @@ def synthesize_oracle_distill_sft(
                         mgr.wrapped[(li, m_name)].set_precond_and_init(v_by_sp[sp], c_by_sp[sp], seed_val=4200 * l_idx + idx_m)
             del v_by_sp, c_by_sp, stu_acts
 
-            if not is_last:
-                # Base layer outputs (with prior layers' LoRA active, current layer LoRA inactive)
-                def _layer_base_pts(hb, cmb, peb, tpb, pos_l, mb):
-                    ho = _chunked_step_range(model, l_idx, l_idx + 1, hb, cmb, peb, tpb, fwd_bs, mask_bool=mb)
-                    return gather_positions(ho, pos_l).float().detach()
-                H_cal_base = _layer_base_pts(H_cal_in, cm_cal, pe_cal, tp_cal, cal_pos, cal_mask_bool)
-                H_neg_base = _layer_base_pts(H_neg_in, cm_neg, pe_neg, tp_neg, neg_pos, neg_mask_bool)
-                H_ora_tgt = H_oracle_layers[l_idx].to(device=device, dtype=torch.float32)
-            else:
+            # Base layer outputs (with prior layers' LoRA active, current layer LoRA inactive)
+            def _layer_base_pts(hb, cmb, peb, tpb, pos_l, mb):
+                ho = _chunked_step_range(model, l_idx, l_idx + 1, hb, cmb, peb, tpb, fwd_bs, mask_bool=mb)
+                return gather_positions(ho, pos_l).float().detach()
+            H_cal_base = _layer_base_pts(H_cal_in, cm_cal, pe_cal, tp_cal, cal_pos, cal_mask_bool)
+            H_neg_base = _layer_base_pts(H_neg_in, cm_neg, pe_neg, tp_neg, neg_pos, neg_mask_bool)
+            H_ora_tgt = H_oracle_layers[l_idx].to(device=device, dtype=torch.float32)
+            if is_last:
                 mgr.set_all_active(True)
                 mgr.freeze_all()
                 if l_idx < n_layers - 1:
@@ -880,7 +883,7 @@ def synthesize_oracle_distill_sft(
         for step in range(n_steps):
             opt.zero_grad(set_to_none=True)
 
-            # Term 1: L_task (Oracle hidden alignment for intermediate layers; CE readout for final layer)
+            # Term 1: L_task (Oracle hidden alignment for intermediate layers; CE+Hid readout for final layer)
             task_acc = raw_acc = 0.0
             tok_off = 0
             st_bs = (1 if is_large else 6) if is_last else opt_chunk
@@ -892,21 +895,22 @@ def synthesize_oracle_distill_sft(
                 with torch.enable_grad():
                     out_s = step_layer_unified(model, l_idx, H_stu_in[s0:s1], slice_cm_map(cm_stu, s0, s1, H_stu_in.shape[0]), slice_pe(pe_stu, s0, s1, H_stu_in.shape[0]), tp_stu[s0:s1])
                     pts_s = gather_positions(out_s, stu_pos[s0:s1])
+                    pred = pts_s.float()
+                    tgt = H_ora_tgt[t0_i:t1_i]
+                    w_hid = stu_hid_w[t0_i:t1_i]
+                    rel_l2 = (pred - tgt).square().sum(dim=-1) / tgt.square().sum(dim=-1).clamp_min(1.0)
+                    cos_d = 1.0 - F.cosine_similarity(pred, tgt, dim=-1)
+                    l_hid_s = ((0.75 * hid_scale * rel_l2 + 1.5 * cos_d) * w_hid).sum()
                     if not is_last:
-                        pred = pts_s.float()
-                        tgt = H_ora_tgt[t0_i:t1_i]
-                        w_hid = stu_hid_w[t0_i:t1_i]
-                        rel_l2 = (pred - tgt).square().sum(dim=-1) / tgt.square().sum(dim=-1).clamp_min(1.0)
-                        cos_d = 1.0 - F.cosine_similarity(pred, tgt, dim=-1)
-                        l_task = ((0.75 * hid_scale * rel_l2 + 1.5 * cos_d) * w_hid).sum()
+                        l_task = l_hid_s
                         raw_acc += float(((0.75 * rel_l2 + 1.5 * cos_d) * w_hid).sum().item())
                     else:
-                        if skip_stu is not None:
-                            pts_s = pts_s + skip_stu[t0_i:t1_i]
-                        logits_s = lm_head(lm_norm(pts_s)).float()
+                        pts_logit = pts_s + skip_stu[t0_i:t1_i] if skip_stu is not None else pts_s
+                        logits_s = lm_head(lm_norm(pts_logit)).float()
                         w_ce = stu_ce_w[t0_i:t1_i]
-                        l_task = (F.cross_entropy(logits_s, tgt_tok_ids[t0_i:t1_i], reduction="none") * w_ce).sum()
-                        raw_acc += float(l_task.item())
+                        l_ce = (F.cross_entropy(logits_s, tgt_tok_ids[t0_i:t1_i], reduction="none") * w_ce).sum()
+                        l_task = last_ce_w * l_ce + last_hid_w * l_hid_s
+                        raw_acc += float(l_ce.item())
                     l_task.backward()
                     task_acc += float(l_task.item())
                 del out_s, pts_s, l_task
@@ -923,20 +927,20 @@ def synthesize_oracle_distill_sft(
                 with torch.enable_grad():
                     out_c = step_layer_unified(model, l_idx, H_cal_in[cs0:cs1], slice_cm_map(cm_cal, cs0, cs1, H_cal_in.shape[0]), slice_pe(pe_cal, cs0, cs1, H_cal_in.shape[0]), tp_cal[cs0:cs1])
                     pts_c = gather_positions(out_c, cal_pos[cs0:cs1])
+                    cb = H_cal_base[ct0:ct1]
+                    pred_c = pts_c.float()
+                    rel_c = (pred_c - cb).square().sum(dim=-1) / cb.square().sum(dim=-1).clamp_min(1.0)
+                    cos_c = 1.0 - F.cosine_similarity(pred_c, cb, dim=-1)
+                    l_cal_hid = (0.75 * hid_scale * rel_c + 1.5 * cos_c).sum() / float(m_cal)
                     if not is_last:
-                        cb = H_cal_base[ct0:ct1]
-                        pred_c = pts_c.float()
-                        rel_c = (pred_c - cb).square().sum(dim=-1) / cb.square().sum(dim=-1).clamp_min(1.0)
-                        cos_c = 1.0 - F.cosine_similarity(pred_c, cb, dim=-1)
-                        l_cal = (0.75 * hid_scale * rel_c + 1.5 * cos_c).sum() / float(m_cal)
+                        l_cal = l_cal_hid
                         loss_c = lambda_cal_hid * l_cal
                     else:
-                        if skip_cal is not None:
-                            pts_c = pts_c + skip_cal[ct0:ct1]
-                        lp_c = F.log_softmax(lm_head(lm_norm(pts_c)).float(), dim=-1)
+                        pts_c_lg = pts_c + skip_cal[ct0:ct1] if skip_cal is not None else pts_c
+                        lp_c = F.log_softmax(lm_head(lm_norm(pts_c_lg)).float(), dim=-1)
                         pc_sl = p_cal_store[ct0:ct1].to(device=device, dtype=torch.float32)
                         l_cal = (pc_sl * (pc_sl.clamp(min=1e-12).log() - lp_c)).sum() / float(m_cal)
-                        loss_c = lambda_cal_kl * l_cal
+                        loss_c = lambda_cal_kl * l_cal + lambda_cal_hid * l_cal_hid
                     if cs0 == 0:
                         loss_c = loss_c + lambda_reg * mgr.get_layer_frob_reg(l_idx)
                     loss_c.backward()
@@ -955,18 +959,18 @@ def synthesize_oracle_distill_sft(
                 with torch.enable_grad():
                     out_n = step_layer_unified(model, l_idx, H_neg_in[ns0:ns1], slice_cm_map(cm_neg, ns0, ns1, H_neg_in.shape[0]), slice_pe(pe_neg, ns0, ns1, H_neg_in.shape[0]), tp_neg[ns0:ns1])
                     pts_n = gather_positions(out_n, neg_pos[ns0:ns1])
+                    nb = H_neg_base[nt0:nt1]
+                    pred_n = pts_n.float()
+                    rel_n = (pred_n - nb).square().sum(dim=-1) / nb.square().sum(dim=-1).clamp_min(1.0)
+                    cos_n = 1.0 - F.cosine_similarity(pred_n, nb, dim=-1)
+                    per_tok_hid = 0.75 * hid_scale * rel_n + 1.5 * cos_n
+                    l_neg_hid = (per_tok_hid * negative_weights[nt0:nt1]).sum()
                     if not is_last:
-                        nb = H_neg_base[nt0:nt1]
-                        pred_n = pts_n.float()
-                        rel_n = (pred_n - nb).square().sum(dim=-1) / nb.square().sum(dim=-1).clamp_min(1.0)
-                        cos_n = 1.0 - F.cosine_similarity(pred_n, nb, dim=-1)
-                        per_tok = 0.75 * hid_scale * rel_n + 1.5 * cos_n
-                        l_neg = (per_tok * negative_weights[nt0:nt1]).sum()
+                        l_neg = l_neg_hid
                         (lambda_neg_hid * l_neg).backward()
                     else:
-                        if skip_neg is not None:
-                            pts_n = pts_n + skip_neg[nt0:nt1]
-                        lp_n = F.log_softmax(lm_head(lm_norm(pts_n)).float(), dim=-1)
+                        pts_n_lg = pts_n + skip_neg[nt0:nt1] if skip_neg is not None else pts_n
+                        lp_n = F.log_softmax(lm_head(lm_norm(pts_n_lg)).float(), dim=-1)
                         pn_sl = p_neg_store[nt0:nt1].to(device=device, dtype=torch.float32)
                         log_pn = pn_sl.clamp(min=1e-12).log()
                         fwd_tok = (pn_sl * (log_pn - lp_n)).sum(dim=-1)
@@ -976,21 +980,19 @@ def synthesize_oracle_distill_sft(
                         else:
                             per_tok = fwd_tok
                         l_neg = (per_tok * negative_weights[nt0:nt1]).sum()
-                        (lambda_neg_kl * l_neg).backward()
+                        (lambda_neg_kl * l_neg + last_neg_hid_w * l_neg_hid).backward()
                     neg_acc += float(l_neg.item())
                 del out_n, pts_n, l_neg
             last_neg = neg_acc
 
             torch.nn.utils.clip_grad_norm_(params_all, 1.0)
             opt.step()
-            if is_last and step >= 12 and last_task < 0.03 and last_neg < 0.008:
+            if is_last and step >= 14 and last_raw < 0.08 and last_neg < 0.008:
                 break
 
         mgr.merge_and_freeze_layer(l_idx)
-        del opt
-        if not is_last:
-            del H_cal_base, H_neg_base, H_ora_tgt
-        else:
+        del opt, H_cal_base, H_neg_base, H_ora_tgt
+        if is_last:
             del skip_stu, skip_cal, skip_neg
         layer_logs.append({
             "layer": l_idx,

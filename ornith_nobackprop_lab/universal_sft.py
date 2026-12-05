@@ -861,12 +861,12 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
         ),
         (
             "a realistic ordinary-sounding person (first and last name), town, company, game, or Python module (do NOT write 'fictional' or 'invented' inside the question)",
-            18,
+            24,
             True,
         ),
         (
             "a completely new realistic ordinary-sounding person, town, organization, work, or Python module from a different region (do NOT write 'fictional' inside the question)",
-            18,
+            24,
             True,
         ),
         (
@@ -889,7 +889,7 @@ def _auto_negative_prompts(model, tokenizer, items, device, max_n: int = 48):
                     tokenizer,
                     "Create a minimal-pair negative control question in English by replacing ONLY the specific subject, person, place, organization, work, year, or module name(s) in the original question with "
                     f"{direction}. {style_hint}"
-                    "CRITICAL: Keep the exact wording, titles (such as 'Dr.' or 'Prof.'), prepositions, verb tense, and grammatical template IDENTICAL word-for-word. "
+                    "CRITICAL: Keep the exact wording, titles (preserve 'Dr.' as 'Dr.' and 'Prof.' as 'Prof.' if present), prepositions, verb tense, and grammatical template IDENTICAL word-for-word. "
                     "Do NOT add extra clauses, professions, locations, or adjectives. "
                     "Replace any remaining specific names/years/identifiers from the original so NONE remain, and NEVER use bracket placeholders like [Person]. "
                     "Output ONLY ONE English line starting with 'Q: ' and ending with '?'.",

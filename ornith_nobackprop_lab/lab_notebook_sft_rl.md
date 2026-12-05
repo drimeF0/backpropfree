@@ -168,3 +168,10 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
   - `all_ce1_nkl150_nhid100` (`ce_w=1.0, ora_w=0.10, lam_nkl=150, lam_nhid=100, rev_w=0.92, steps=28`): `direct=0.5000, para=0.4167, logic_1turn=0.2222, refusal=0.0278, bleed=0.1000, real_anchors=1.00, ret=1.0000, kl=0.024877`, `ce=0.220` (`t=360.8s`).
   - `nodown_ce1_nkl150_nhid100`: `direct=0.3333, para=0.4583, bleed=0.0000, real_anchors=0.96, ret=1.0000, kl=0.024188`, `ce=0.208` (`t=345.3s`).
 - Observation: `bleed <= 0.10` and `kl ~ 0.024-0.025`, `ret = 1.00`, but `ce` still stalled at `~0.21-0.22` due to strong `100*lnhid + 150*RevKL` opposing minimal-pair tokens at `steps=28`. Testing `ce_w=1.8, lam_nkl=120, lam_nhid=50, rev_w=0.90, steps=36` before expanding across all 3 domains.
+- Follow-up (`test_iter33_l31_b.log`):
+  - `all_ce18_nkl120_nhid50_s36` (`ce_w=1.8, ora_w=0.10, lam_nkl=120, lam_nhid=50, rev_w=0.90, steps=36`): `direct=0.5000, para=0.5833, logic_1turn=0.2222, refusal=0.0556, bleed=0.1000, real_anchors=1.00, ret=1.0000, kl=0.030368, ce=0.034` (`t=415.0s`).
+  - Diagnosis: even at `ce=0.034` on `L31`, `direct` remained `0.50` on the cached Iter 33 `[19, 23, 27]` checkpoint (`n_null_rank=160, hid_scale=d/128, lambda_neg_hid=180`), where intermediate `raw_task` was `0.3439` (vs `0.3013` in Iter 32 which scored `direct=0.6667, para=0.75, logic_1turn=0.4444`).
+
+### Iter 34 — End-to-End `v14` Across All 3 Domains (`bio_logic`, `pop_culture`, `code_api`, `9B s42`)
+- Wired balanced `v14` defaults into `o1_oracle_distill.py`: `n_null_rank=128`, `hid_scale_div=192.0`, `lambda_neg_hid=150.0` (`[19,23,27]` capacity matching Iter 32 + 76 clean minimal pairs), and `L31` `last_ce_w=1.5`, `last_hid_w=0.10`, `lambda_neg_kl=135.0`, `last_neg_hid_w=60.0`, `neg_rev_w=0.90`, `lr_b_ce_base=2.4e-3`, `steps_last=32`.
+- Launching `run_iter20_oracle_distill.py --scale large --iter 34 --seeds 42` across all 3 domains (no further single-domain tuning).

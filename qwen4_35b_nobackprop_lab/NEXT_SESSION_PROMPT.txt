@@ -1,0 +1,43 @@
+/goal Continue Qwen4-35B-A3B Backprop-Free & O(1)-Depth LoRA Post-Training inside /content/backpropfree/qwen4_35b_nobackprop_lab/ (read WORKLOG.md and qwen4_35b_nobackprop_lab/*.py first — do NOT read ornith_nobackprop_lab/universal_domain1_data.py or universal_domain23_data.py).
+
+## Environment & Hardware Notes
+- Repo: `/content/backpropfree` (remote `git@github.com:drimef0/backpropfree.git`, SSH key at `/content/id_ed25519`). Do NOT install `flash-linear-attention` or `causal_conv1d` on Tesla T4 (SM 7.5); native PyTorch `GatedDeltaNet` fallbacks are expected.
+- Colab local (`1x Tesla T4`, 15 GiB VRAM): model GGUF at `/content/models/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf` (`mode=single_t4`, 12 expert layers in VRAM ~8.0 GB + disk-mmap for remaining experts & 14.08 GB Q5_0 PLE).
+- Kaggle remote (`2x Tesla T4`, 30 GiB VRAM): model GGUF at `/tmp/models/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf` (`mode=dual_t4`, `split_layer=22`, layers `0..21` on `cuda:0` ~11.3 GB + layers `22..39` & `lm_head` on `cuda:1` ~9.6 GB, 100% in VRAM).
+- NOTE: If the Kaggle proxy WebSocket disconnects on silent >10m runs, check `/api/kernels` (`execution_state`) and `/api/contents/backpropfree/qwen4_35b_nobackprop_lab` over HTTP (or launch via `nohup ... > run.log 2>&1 &`) instead of restarting an active busy kernel.
+
+## Completed & Verified So Far
+1. **GGUF + CUDA Quantization Engine** (`gguf_quant.py`, `cuda_dequant.py`, `qwen4_gguf_loader.py`):
+   - Compiled CUDA `Q4_K`/`Q6_K` fp16 kernels (0.00e+00 diff vs `gguf.quants`), vectorized `N<=8` `torch.bmm` + `N>8` `argsort+bincount` MoE dispatch, `_ChunkedQuantLinearFn` autograd streaming on `lm_head` (`[248320, 2048]`, `row_chunk=16384`), GGUF `linear_attn` V-head tiled->grouped reorder (`PermutedInputLinear`), `(1 + w)` RMSNorm correction, and `QSAIndexer` fastpath.
+2. **Phase 0 Parity (`phase0_verify_*.json`)**:
+   - `dual_t4`: loaded in 21.77s (`20,875.3 MB`), `O(1)` backward verified, `0/6` refusals (`refusal_rate=0.0`).
+   - `single_t4`: loaded in 53.56s (`9,844.6 MB` at 16 layers; reduced to `8,011.5 MB` at 12 layers), `O(1)` backward verified (`ovh=757.3 MB`), `0/6` refusals (`refusal_rate=0.0`).
+3. **Phase 1 Cartography (`phase1_anatomy_cartography_dual_t4.json`)**:
+   - Full-backprop OOM confirmed at both `seq=512` (`25,240.0 MB` peak) and `seq=1024` (`25,131.5 MB` peak).
+   - Skills localize strongly to `indexed_attention` (QSA) vs `linear_attention` (`0.072` vs `0.0175` Factual, `0.0454` vs `-0.0057` Code, `0.0387` vs `0.0106` CoT); `v_pref` peaks at L35 (`AUC=0.9531`), `v_refusal` peaks at L2 (`AUC=1.0`).
+4. **Upgraded `v15` `Ornith-9B` Adaptation (ready / running on Kaggle)**:
+   - `guards_qwen4.py`: `LoRALinear` upgraded with SVD Null-Space Preconditioning `(I - V diag(c) V^T)`, `init_svd_null_lora()`, exact `frob_reg()`, `merge_precond_and_freeze()`, plus `stack=True` and `LoRAManager.from_state_dict()`.
+   - `phase2_sft_qwen4.py`: Full port of `ornith_nobackprop_lab/o1_oracle_distill.py` (`v15`) onto `[23, 27, 35, 39]` (`OracleDistill_LayerMatched_O1_SFT`: Oracle hidden distillation on `[23, 27, 35]` + ResSkip CE & Reverse-Weighted Jeffreys KL `rev_w=0.90` on `L39` + 3-pool counterfactual negatives + AST/2s-sandbox code repair).
+   - `phase4_rl_qwen4.py`: Wired `LoRAManager.from_state_dict` + `stack=True` for `SFT -> Dense-GRPO`.
+   - `ZeroBP-SFT` `bio_logic` baseline already logged in `experiments_qwen4.jsonl` (`logic_1turn_acc=0.1111`, `retention=1.0`, `kl=0.02245`, `ovh=3139.51 MB`).
+
+## Strict Rules (Do Not Violate)
+- Enforce `NoBackpropGuard` (`no_grad` or `single_layer_isolated` `x_in.detach()`); zero multi-layer `.backward()`.
+- `<= 4` loss/regularization terms total; zero token-type masks or regex document parsing.
+- Disjoint `smol-smoltalk` splits (`smoltalk_cache_qwen4.json` cached); do NOT inspect `universal_domain1_data.py` or `universal_domain23_data.py`.
+
+## Next Steps In Order
+1. **Check / Complete Phase 2 SFT (`v15` `OracleDistill_LayerMatched_O1_SFT`) on Kaggle `2x T4`**:
+   - Check if `phase2_sft_summary_dual_t4.json` and `sft_ckpt_cache/qwen4_{bio_logic,pop_culture,code_api}_s42.pt` finished from the background run; if not, sync and run `python3 -u phase2_sft_qwen4.py --domains bio_logic pop_culture code_api --seeds 42 --regime o1_oracle` (also log to `/kaggle/working/.../run.log` cleanly). Pull JSON/JSONL artifacts back locally.
+2. **Sync & Run Baselines, Phase 3 DPO, and Phase 4 Stacked RL (`SFT -> Dense-GRPO`) on Kaggle `2x T4`**:
+   - Sync updated `guards_qwen4.py`, `qwen4_eval_utils.py`, `phase4_rl_qwen4.py`, `run_final_verification_qwen4.py` to Kaggle.
+   - Run `baselines_qwen4.py --domains bio_logic pop_culture code_api --seed 42`.
+   - Run `phase3_dpo_qwen4.py --domains bio_logic pop_culture code_api --seed 42` (`ZeroBackprop_Pref_Ridge_DPO` & `CachedRef_O1_ResSkip_DPO` + uncensored `refusal_rate` check).
+   - Run `phase4_rl_qwen4.py --domains code_api bio_logic --seed 42` (loads SFT ckpts automatically via `LoRAManager.from_state_dict`).
+   - Pull `baselines_summary_dual_t4.json`, `phase3_dpo_summary_dual_t4.json`, `phase4_rl_summary_dual_t4.json`, and extraction/negative caches locally.
+3. **Colab `1x T4` (`single_t4`) SFT Verification**:
+   - With `oracle_extraction_cache_qwen4.json`, `oracle_negatives_cache_qwen4.json`, `smoltalk_cache_qwen4.json`, and `universal_base_ref_qwen4_35b_q4km.json` cached locally, run `python3 -u qwen4_35b_nobackprop_lab/phase2_sft_qwen4.py --domains bio_logic --seeds 42 --regime o1_oracle` on Colab 1x T4 to verify peak VRAM < 15 GiB and parity.
+4. **Frozen Held-Out Domain 4 (`kestrel_rpc` v3)**:
+   - Once SFT/RL hyperparameters are verified on Domains 1–3, freeze and commit, then run `python3 -u run_final_verification_qwen4.py` ONCE on Kaggle `2x T4` and pull `final_heldout_domain4_dual_t4.json`.
+5. **Final Report & Commit**:
+   - Write `qwen4_35b_nobackprop_lab/README.md` with verified empirical tables from the pulled JSONs, commit, and push to `origin main`.

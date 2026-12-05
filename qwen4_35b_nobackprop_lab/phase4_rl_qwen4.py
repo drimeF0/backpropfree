@@ -304,8 +304,8 @@ def synthesize_zero_bp_adv_ridge_rl(
         return None, {"method": "ZeroBackprop_AdvRidge_RL", "skipped": True, "reason": "insufficient_contrast"}
 
     target_layers = sorted(set(int(l) for l in target_layers))
-    mgr = LoRAManager(model, target_modules=("o_proj", "down_proj"))
-    mgr.install()
+    mgr = LoRAManager(model, target_modules=("o_proj", "out_proj", "down_proj"))
+    mgr.install(target_layers=target_layers, stack=True)
     mgr.clear_all()
 
     def _encode_r(recs):
@@ -405,8 +405,8 @@ def synthesize_o1_detached_grpo(
     hc_mixer = get_text_model(model).hyper_connection_mixer
     head_dev = torch.device(getattr(model, "_qwen4_head_device", "cuda:0"))
 
-    mgr = LoRAManager(model, target_modules=("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"))
-    mgr.install()
+    mgr = LoRAManager(model, target_modules=tuple(LoRAManager.TARGET_MAP.keys()))
+    mgr.install(target_layers=target_layers, stack=True)
     mgr.clear_all()
 
     with torch.no_grad():
@@ -582,7 +582,14 @@ def main():
 
     for domain in args.domains:
         batch = get_domain_batch(domain, args.seed)
-        print(f"\n=== Phase 4 Verifiable RL | domain={domain} layers={rl_layers} ===", flush=True)
+        ckpt_p = LAB_DIR / "sft_ckpt_cache" / f"qwen4_{domain}_s{args.seed}.pt"
+        sft_mgr = None
+        if ckpt_p.exists():
+            sft_mgr = LoRAManager.from_state_dict(model, ckpt_p)
+            print(f"\n=== Phase 4 Verifiable RL | domain={domain} layers={rl_layers} (loaded SFT ckpt {ckpt_p.name}) ===", flush=True)
+        else:
+            print(f"\n=== Phase 4 Verifiable RL | domain={domain} layers={rl_layers} (no SFT ckpt, starting from base) ===", flush=True)
+
         with NoBackpropGuard(model, regime="no_grad", static_vram_mb=static_mb):
             rollouts, r_stats = sample_dense_curriculum_rollouts(
                 model, tok, batch["rl_train_tasks"][:4], device="cuda:0", group_size=6,
@@ -593,8 +600,9 @@ def main():
         with NoBackpropGuard(model, regime="no_grad", static_vram_mb=static_mb) as g_z:
             mgr_z, diag_z = synthesize_zero_bp_adv_ridge_rl(model, tok, rollouts, cal_texts, rl_layers, "cuda:0")
         if mgr_z is not None:
-            dom_z = evaluate_domain(model, tok, domain, args.seed, device="cuda:0", lora_manager=mgr_z)
-            ret_z = evaluate_shared_retention(model, tok, kl_texts, device="cuda:0", lora_manager=mgr_z)
+            eval_mgrs = [m for m in (sft_mgr, mgr_z) if m is not None]
+            dom_z = evaluate_domain(model, tok, domain, args.seed, device="cuda:0", lora_manager=eval_mgrs)
+            ret_z = evaluate_shared_retention(model, tok, kl_texts, device="cuda:0", lora_manager=eval_mgrs)
             rec_z = {
                 "phase": "phase4_rl", "method": "ZeroBackprop_AdvRidge_RL", "mode": meta["device_mode"],
                 "domain": domain, "seed": args.seed, "rollouts": r_stats, "domain_metrics": dom_z,
@@ -609,8 +617,9 @@ def main():
         with NoBackpropGuard(model, regime="single_layer_isolated", static_vram_mb=static_mb) as g_o:
             mgr_o, diag_o = synthesize_o1_detached_grpo(model, tok, rollouts, cal_texts, rl_layers, "cuda:0")
         if mgr_o is not None:
-            dom_o = evaluate_domain(model, tok, domain, args.seed, device="cuda:0", lora_manager=mgr_o)
-            ret_o = evaluate_shared_retention(model, tok, kl_texts, device="cuda:0", lora_manager=mgr_o)
+            eval_mgrs = [m for m in (sft_mgr, mgr_o) if m is not None]
+            dom_o = evaluate_domain(model, tok, domain, args.seed, device="cuda:0", lora_manager=eval_mgrs)
+            ret_o = evaluate_shared_retention(model, tok, kl_texts, device="cuda:0", lora_manager=eval_mgrs)
             rec_o = {
                 "phase": "phase4_rl", "method": "O1_Detached_Dense_GRPO", "mode": meta["device_mode"],
                 "domain": domain, "seed": args.seed, "rollouts": r_stats, "domain_metrics": dom_o,
@@ -620,6 +629,10 @@ def main():
             summary.append(rec_o)
             print("  [O1-GRPO]", dom_o, ret_o, flush=True)
             mgr_o.uninstall()
+            cleanup_cuda()
+
+        if sft_mgr is not None:
+            sft_mgr.uninstall()
             cleanup_cuda()
 
     out_path = LAB_DIR / f"phase4_rl_summary_{meta['device_mode']}.json"

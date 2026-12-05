@@ -225,6 +225,14 @@ class LoRALinear(nn.Module):
         self.alpha = 1.0
         self.lora_A: Optional[torch.Tensor] = None
         self.lora_B: Optional[torch.Tensor] = None
+        self.precond_V: Optional[torch.Tensor] = None  # [in_features, k] fp16
+        self.precond_c: Optional[torch.Tensor] = None  # [k] fp32
+
+    def _default_dev(self) -> torch.device:
+        device = _get_module_device(self.base)
+        if device.type == "cpu":
+            device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+        return device
 
     def set_adapter(self, A: torch.Tensor, B: torch.Tensor, alpha: float = 1.0) -> None:
         assert A.ndim == 2 and B.ndim == 2
@@ -236,19 +244,24 @@ class LoRALinear(nn.Module):
                 f"Dimension mismatch for ({self.out_features}, {self.in_features}): "
                 f"got A={tuple(A.shape)}, B={tuple(B.shape)}"
             )
-        device = _get_module_device(self.base)
-        if device.type == "cpu":
-            # Mmap-backed module: place tiny LoRA adapter on cuda:0 if available
-            device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+        device = self._default_dev()
         self.lora_A = A.detach().to(device=device, dtype=self.compute_dtype).contiguous()
         self.lora_B = B.detach().to(device=device, dtype=self.compute_dtype).contiguous()
+        self.precond_V = None
+        self.precond_c = None
         self.rank = r
         self.alpha = float(alpha)
         self.active = True
 
     def clear_adapter(self) -> None:
+        for attr in ("lora_A", "lora_B"):
+            val = getattr(self, attr, None)
+            if isinstance(val, nn.Parameter):
+                delattr(self, attr)
         self.lora_A = None
         self.lora_B = None
+        self.precond_V = None
+        self.precond_c = None
         self.rank = 0
         self.alpha = 1.0
         self.active = False
@@ -263,13 +276,110 @@ class LoRALinear(nn.Module):
                     delattr(self, attr)
                 setattr(self, attr, det)
 
+    def effective_a(self) -> torch.Tensor:
+        assert self.lora_A is not None
+        a_f = self.lora_A.float()
+        if self.precond_V is None or self.precond_c is None or self.precond_V.numel() == 0:
+            return a_f
+        v = self.precond_V.to(device=a_f.device, dtype=torch.float32)
+        c = self.precond_c.to(device=a_f.device, dtype=torch.float32).unsqueeze(0)
+        return a_f - ((a_f @ v) * c) @ v.T
+
+    def frob_reg(self) -> torch.Tensor:
+        """Exact `||alpha * B @ A_eff||_F^2 / d_out` computed in `O(r^2 (d_in + d_out))`."""
+        if self.lora_A is None or self.lora_B is None:
+            return torch.zeros((), dtype=torch.float32, device=self._default_dev())
+        a_eff = self.effective_a()
+        b_f = self.lora_B.float()
+        gram_b = b_f.T @ b_f
+        gram_a = a_eff @ a_eff.T
+        return (self.alpha * self.alpha / float(self.out_features)) * (gram_b * gram_a).sum()
+
+    def set_precond_and_init(
+        self,
+        v_proj: Optional[torch.Tensor],
+        c_damp: Optional[torch.Tensor],
+        seed_val: int,
+        rank: int = MAX_LORA_RANK,
+        lora_alpha: float = 20.0,
+    ) -> None:
+        dev = self._default_dev()
+        gen = torch.Generator(device=dev).manual_seed(seed_val)
+        g = torch.randn((rank, self.in_features), generator=gen, device=dev, dtype=torch.float32)
+        if v_proj is not None and c_damp is not None and v_proj.numel() > 0:
+            v_f = v_proj.to(device=dev, dtype=torch.float32)
+            self.precond_V = v_proj.to(device=dev, dtype=torch.float16)
+            self.precond_c = c_damp.to(device=dev, dtype=torch.float32)
+            g = g - (g @ v_f) @ v_f.T
+        else:
+            self.precond_V = None
+            self.precond_c = None
+        q_mat, _ = torch.linalg.qr(g.T, mode="reduced")
+        self.freeze_adapter()
+        self.lora_A = nn.Parameter(q_mat.T.contiguous().float())
+        self.lora_B = nn.Parameter(torch.zeros((self.out_features, rank), device=dev, dtype=torch.float32))
+        self.rank = rank
+        self.alpha = float(lora_alpha) / float(max(rank, 1))
+        self.active = True
+
+    def init_svd_null_lora(
+        self,
+        v_cal: torch.Tensor,
+        c_damp: torch.Tensor,
+        x_stu_sp: torch.Tensor,
+        seed_val: int,
+        rank: int = MAX_LORA_RANK,
+        lora_alpha: float = 20.0,
+    ) -> None:
+        """Initialize `lora_A` using top-r contrastive null-projected student SVD directions."""
+        dev = self._default_dev()
+        v_f = v_cal.to(device=dev, dtype=torch.float32)
+        c_f = c_damp.to(device=dev, dtype=torch.float32)
+        self.precond_V = v_cal.to(device=dev, dtype=torch.float16)
+        self.precond_c = c_f
+
+        xs = x_stu_sp.to(device=dev, dtype=torch.float32)
+        xs_null = xs - ((xs @ v_f) * c_f.unsqueeze(0)) @ v_f.T
+        q_k = min(rank, xs_null.shape[0] - 1, xs_null.shape[1] - 1)
+        if q_k >= 1:
+            _, _, v_stu = torch.svd_lowrank(xs_null, q=q_k, niter=2)
+            a_cols = v_stu
+        else:
+            a_cols = xs.new_zeros((self.in_features, 0))
+        if a_cols.shape[1] < rank:
+            gen = torch.Generator(device=dev).manual_seed(seed_val)
+            pad = torch.randn((self.in_features, rank - a_cols.shape[1]), generator=gen, device=dev, dtype=torch.float32)
+            a_cols = torch.cat([a_cols, pad], dim=1)
+        a_cols = a_cols - v_f @ (v_f.T @ a_cols)
+        q_mat, _ = torch.linalg.qr(a_cols, mode="reduced")
+        self.freeze_adapter()
+        self.lora_A = nn.Parameter(q_mat.T.contiguous().float())
+        self.lora_B = nn.Parameter(torch.zeros((self.out_features, rank), device=dev, dtype=torch.float32))
+        self.rank = rank
+        self.alpha = float(lora_alpha) / float(max(rank, 1))
+        self.active = True
+
+    def merge_precond_and_freeze(self) -> None:
+        if self.lora_A is not None:
+            eff = self.effective_a().detach().to(dtype=self.compute_dtype)
+            b_det = self.lora_B.detach().to(dtype=self.compute_dtype) if self.lora_B is not None else None
+            self.freeze_adapter()
+            self.lora_A = eff
+            if b_det is not None:
+                self.lora_B = b_det
+        self.precond_V = None
+        self.precond_c = None
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         out = self.base(x)
         if self.active and self.lora_A is not None and self.lora_B is not None:
-            A = self.lora_A.to(x.device) if self.lora_A.device != x.device else self.lora_A
-            B = self.lora_B.to(x.device) if self.lora_B.device != x.device else self.lora_B
-            low = F.linear(x.to(self.compute_dtype), A)
-            delta = F.linear(low, B)
+            if self.precond_V is not None and self.precond_c is not None:
+                a_w = self.effective_a().to(device=x.device, dtype=self.compute_dtype)
+            else:
+                a_w = self.lora_A.to(device=x.device, dtype=self.compute_dtype)
+            b_w = self.lora_B.to(device=x.device, dtype=self.compute_dtype)
+            low = F.linear(x.to(self.compute_dtype), a_w)
+            delta = F.linear(low, b_w)
             if self.alpha != 1.0:
                 delta = delta * self.alpha
             out = out + delta.to(out.dtype)
@@ -295,6 +405,19 @@ class LoRAManager:
         "down_proj": (("mlp", "shared_expert"), "down_proj"),
     }
 
+    SPACE_MAP = {
+        "q_proj": "attn_in",
+        "k_proj": "attn_in",
+        "v_proj": "attn_in",
+        "in_proj_qkv": "attn_in",
+        "in_proj_z": "attn_in",
+        "o_proj": "mixer_out",
+        "out_proj": "mixer_out",
+        "gate_proj": "mlp_in",
+        "up_proj": "mlp_in",
+        "down_proj": "down_proj",
+    }
+
     def __init__(
         self,
         model: nn.Module,
@@ -303,6 +426,7 @@ class LoRAManager:
         self.model = model
         self.target_modules = tuple(target_modules)
         self.wrapped: Dict[Tuple[int, str], LoRALinear] = {}
+        self.mod_space: Dict[Tuple[int, str], str] = {}
         self._installed = False
 
     def _resolve_parent(self, layer: nn.Module, path: Tuple[str, ...]) -> Optional[nn.Module]:
@@ -313,23 +437,81 @@ class LoRAManager:
             cur = getattr(cur, attr)
         return cur
 
-    def install(self) -> None:
+    def install(self, target_layers: Optional[Iterable[int]] = None, stack: bool = False) -> None:
         if self._installed:
             return
+        allowed = set(target_layers) if target_layers is not None else None
         for l_idx, layer in enumerate(get_layers(self.model)):
+            if allowed is not None and l_idx not in allowed:
+                continue
             for mod_name in self.target_modules:
                 parent_path, leaf_attr = self.TARGET_MAP[mod_name]
                 parent = self._resolve_parent(layer, parent_path)
                 if parent is None or not hasattr(parent, leaf_attr):
                     continue
                 orig = getattr(parent, leaf_attr)
-                if isinstance(orig, LoRALinear):
+                if isinstance(orig, LoRALinear) and not stack:
                     wrapper = orig
                 else:
                     wrapper = LoRALinear(orig, max_rank=MAX_LORA_RANK)
                     setattr(parent, leaf_attr, wrapper)
                 self.wrapped[(l_idx, mod_name)] = wrapper
+                self.mod_space[(l_idx, mod_name)] = self.SPACE_MAP[mod_name]
         self._installed = True
+
+    @classmethod
+    def from_state_dict(cls, model: nn.Module, ckpt_path: Path) -> "LoRAManager":
+        """Load saved SFT/post-training LoRA checkpoint onto target layers."""
+        payload = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+        state = payload["state"]
+        layers = payload.get("layers")
+        mgr = cls(model, target_modules=tuple(cls.TARGET_MAP.keys()))
+        mgr.install(target_layers=layers)
+        mgr.clear_all()
+        for (l_idx, mod_name), w in mgr.wrapped.items():
+            parent_str = ".".join(cls.TARGET_MAP[mod_name][0])
+            prefix = f"model.layers.{l_idx}.{parent_str}.{mod_name}"
+            ak, bk = f"{prefix}.lora_A", f"{prefix}.lora_B"
+            if ak in state and bk in state:
+                w.set_adapter(state[ak], state[bk], alpha=1.0)
+        return mgr
+
+    def rep_module_for_space(self, l_idx: int, space: str) -> Optional[LoRALinear]:
+        pref = {
+            "attn_in": ("q_proj", "in_proj_qkv", "k_proj", "v_proj", "in_proj_z"),
+            "mixer_out": ("o_proj", "out_proj"),
+            "mlp_in": ("gate_proj", "up_proj"),
+            "down_proj": ("down_proj",),
+        }[space]
+        for mn in pref:
+            if (l_idx, mn) in self.wrapped:
+                return self.wrapped[(l_idx, mn)]
+        return None
+
+    def set_all_active(self, active: bool) -> None:
+        for w in self.wrapped.values():
+            w.active = bool(active) and (w.lora_A is not None)
+
+    def freeze_all(self) -> None:
+        for w in self.wrapped.values():
+            w.freeze_adapter()
+
+    def activate_for_layer(self, l_idx: int) -> None:
+        for (li, _), w in self.wrapped.items():
+            if li == l_idx:
+                w.active = True
+
+    def merge_and_freeze_layer(self, l_idx: int) -> None:
+        for (li, _), w in self.wrapped.items():
+            if li == l_idx:
+                w.merge_precond_and_freeze()
+
+    def get_layer_frob_reg(self, l_idx: int) -> torch.Tensor:
+        regs = [w.frob_reg() for (li, _), w in self.wrapped.items() if li == l_idx and w.active]
+        if not regs:
+            return torch.zeros((), dtype=torch.float32)
+        dev = regs[0].device
+        return sum(r.to(dev) for r in regs)
 
     def clear_all(self) -> None:
         for w in self.wrapped.values():
@@ -340,11 +522,13 @@ class LoRAManager:
             return
         layers = get_layers(self.model)
         for (l_idx, mod_name), wrapper in self.wrapped.items():
+            wrapper.clear_adapter()
             parent_path, leaf_attr = self.TARGET_MAP[mod_name]
             parent = self._resolve_parent(layers[l_idx], parent_path)
             if parent is not None:
                 setattr(parent, leaf_attr, wrapper.base)
         self.wrapped.clear()
+        self.mod_space.clear()
         self._installed = False
 
     def set_layer_adapter(self, layer_idx: int, mod_name: str, A: torch.Tensor, B: torch.Tensor, alpha: float = 1.0) -> None:

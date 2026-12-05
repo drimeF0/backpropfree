@@ -150,10 +150,14 @@ def disable_adapters_ctx(model: nn.Module, lora_manager=None):
     if lora_manager is None:
         yield
         return
+    mgrs = list(lora_manager) if isinstance(lora_manager, (list, tuple)) else [lora_manager]
     saved = []
-    for w in lora_manager.wrapped.values():
-        saved.append((w, w.active))
-        w.active = False
+    for mgr in mgrs:
+        if mgr is None:
+            continue
+        for w in mgr.wrapped.values():
+            saved.append((w, w.active))
+            w.active = False
     try:
         yield
     finally:

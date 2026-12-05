@@ -146,7 +146,11 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
     - `[19, 23]`: `direct=0.1667, para=0.1667, logic=0.2222, bleed=0.1000`
     - **`[19, 23, 27]`**: `direct=0.2500, para=0.3333, logic=0.1111, bleed=0.1000` (**intermediate-layer bleed completely cured: `0.40 -> 0.10`!**)
     - `[19, 23, 27, 31]`: `direct=0.6667, para=0.7500, logic=0.4444, bleed=0.5000` (proves all remaining `0.40` bleed enters at `L31` readout CE).
-  - Sweeping stronger `L31` reverse-KL + `V_null` (`lam_neg=90..160`, `rev_w=0.90..0.94`, `neg_svd_w=12..14`, `lr_b_ce=1.5e-3..1.8e-3`) on top of cached Iter 32 `[19, 23, 27]` (`bleed=0.10`): Trial 1 (`lam_neg=90, rev_w=0.90, steps=18, lr=1.8e-3`) hit `direct=0.6667, para=0.7083, bleed=0.40, ret=0.9667`. Remaining trials running.
+  - Sweeping stronger `L31` reverse-KL + `V_null` (`lam_neg=90..160`, `rev_w=0.90..0.94`, `neg_svd_w=12..14`, `lr_b_ce=1.5e-3..1.8e-3`) on top of cached Iter 32 `[19, 23, 27]` (`bleed=0.10`):
+    - `lam_neg=90, rev_w=0.90, steps=18, lr=1.8e-3`: `direct=0.6667, para=0.7083, bleed=0.40, ret=0.9667`.
+    - `lam_neg=130, rev_w=0.92, steps=20, lr=1.6e-3`: `direct=0.6667, para=0.7917, bleed=0.50, ret=0.9667`.
+    - `lam_neg=160, rev_w=0.94, steps=22, lr=1.5e-3`: `direct=0.6667, para=0.7917, logic=0.3333, bleed=0.50, real_anchors=1.00, ret=1.00`.
+    - `freezeA_all` (`L31 lora_A` locked in `V_null`): `direct=0.5833, para=0.625, bleed=0.50`; `attn_only` (`MLP` off at `L31`): `direct=0.5000, para=0.7083, bleed=0.40`. Proves pure logit-space `L_neg` on 54 `AUTO` prompts allows `L31` readout CE to overfit `L_neg` (`~0.008`) while bleeding in hidden/logit space unless `L31` is also anchored to `H_oracle[31]` + `H_neg_base[31]` hidden preservation and denser minimal-pair coverage.
 
 
 

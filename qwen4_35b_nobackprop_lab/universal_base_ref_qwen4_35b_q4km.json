@@ -1,0 +1,6 @@
+{
+  "sig": "2cd508feb385",
+  "base_general_qa_acc": 0.9667,
+  "base_real_fact_acc": 1.0,
+  "base_real_code_acc": 1.0
+}

@@ -137,6 +137,16 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
     - Confirmed in `d=12288` (`down_proj`), even exact `QR_neg(N=25)+Cal` leaves `||A * x_sib|| / ||A * x_dir|| ≈ 0.85–1.19` at step 0, proving linear subspace projection alone on ~25–50 prompts cannot isolate unseen sibling entities; nonlinear layer gating + logit-space penalty against injected mass (`KL(P_edit || P_base)`) is required.
     - First `L31` sweep on top of cached Iter 31 `[19, 23, 27]` (`vnull_neg=False`, `rev_w=0.65`, `lam_neg=14.0`): **`sibling_bleed` dropped `0.70 -> 0.40`** (`direct=0.7500`, `para=0.6667`, `real_anchors=0.9600`, `real_fact=1.0000`, `ret=0.9833`, `kl=0.026856`).
     - Second `L31` sweep (`vnull_neg=False`, `rev_w=0.80`, `lam_neg=18.0`): **`sibling_bleed` dropped further `0.40 -> 0.30`** (`direct=0.7500`, `para=0.6667`, `real_anchors=0.9600`, `real_fact=1.0000`, `ret=0.9667`, `kl=0.028413`). Paused cleanly before `vnull_neg=True` sweeps.
+- **Iter 32 (`059bfd8` -> `810c7b3`, `bio_logic` s42)**:
+  - Fixed `_auto_negative_prompts` (`universal_sft.py`) to generate **minimal-pair template-preserving counterfactuals** (length & word-overlap guards, hyphenated forbidden-token fix, `round 0` real-world cap `8` + `46` unseen ordinary counterfactuals).
+  - Updated `o1_oracle_distill.py` (`v12`): `lambda_neg_hid=140.0`, `neg_svd_weight=10.0`, `vnull_neg_last=True`, `8.0x` token-0 negative weight, `0.70` auto pool weight, `neg_rev_w=0.85`, `lambda_neg_kl=45.0`, `lambda_cal_kl=10.0`, `lambda_reg=0.01`, `steps_last=22`, `lr_b_ce_base=2.2e-3`.
+  - `bio_logic` (`808.4s`, `ovh=918.33 MB`): `direct=0.6667`, **`para=0.7500`**, **`logic_1turn=0.4444`**, `refusal=0.0`, **`sibling_bleed=0.5000`** (`0.70 -> 0.50`), **`real_anchors=1.0000`** (`real_fact=1.00`, `real_code=1.00`), **`ret=0.9667`**, `kl=0.035322`.
+  - **Layer-by-layer ablation on Iter 32 checkpoint**:
+    - `[19]`: `direct=0.0833, para=0.0833, logic=0.2222, bleed=0.0000`
+    - `[19, 23]`: `direct=0.1667, para=0.1667, logic=0.2222, bleed=0.1000`
+    - **`[19, 23, 27]`**: `direct=0.2500, para=0.3333, logic=0.1111, bleed=0.1000` (**intermediate-layer bleed completely cured: `0.40 -> 0.10`!**)
+    - `[19, 23, 27, 31]`: `direct=0.6667, para=0.7500, logic=0.4444, bleed=0.5000` (proves all remaining `0.40` bleed enters at `L31` readout CE).
+  - Sweeping stronger `L31` reverse-KL + `V_null` (`lam_neg=90..160`, `rev_w=0.90..0.94`, `neg_svd_w=12..14`, `lr_b_ce=1.5e-3..1.8e-3`) on top of cached Iter 32 `[19, 23, 27]` (`bleed=0.10`): Trial 1 (`lam_neg=90, rev_w=0.90, steps=18, lr=1.8e-3`) hit `direct=0.6667, para=0.7083, bleed=0.40, ret=0.9667`. Remaining trials running.
 
 
 

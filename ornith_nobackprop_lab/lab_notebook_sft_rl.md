@@ -151,6 +151,10 @@ With identical `48` QA + `19` para + `6` reasoning + `8` raw_cont + `24` (50/50)
     - `lam_neg=130, rev_w=0.92, steps=20, lr=1.6e-3`: `direct=0.6667, para=0.7917, bleed=0.50, ret=0.9667`.
     - `lam_neg=160, rev_w=0.94, steps=22, lr=1.5e-3`: `direct=0.6667, para=0.7917, logic=0.3333, bleed=0.50, real_anchors=1.00, ret=1.00`.
     - `freezeA_all` (`L31 lora_A` locked in `V_null`): `direct=0.5833, para=0.625, bleed=0.50`; `attn_only` (`MLP` off at `L31`): `direct=0.5000, para=0.7083, bleed=0.40`. Proves pure logit-space `L_neg` on 54 `AUTO` prompts allows `L31` readout CE to overfit `L_neg` (`~0.008`) while bleeding in hidden/logit space unless `L31` is also anchored to `H_oracle[31]` + `H_neg_base[31]` hidden preservation and denser minimal-pair coverage.
+  - **`L31` Hidden+CE+RevKL (`test_l31_hid_plus_ce.py` on cached Iter 32 `[19, 23, 27]`)**:
+    - `ce1_hid0.15_neg140`: `direct=0.5000, para=0.6250, logic=0.3333, bleed=0.3000` (`0.50 -> 0.30`!), `real_anchors=1.00, ret=0.9833`.
+    - `ce0.35_hid0.25_neg180`: `direct=0.5833, para=0.6250, logic=0.2222, bleed=0.3000`, `real_anchors=0.96, ret=1.0000`.
+    - `ce0.15_hid0.30_neg180`: `direct=0.3333, para=0.5833, logic=0.2222, bleed=0.3000`, `real_anchors=1.00, ret=0.9833`.
 
 
 
